@@ -14,7 +14,8 @@
     "bpr":  false,
     "predictAttack":  false,
     "easy_ohs":  false,
-    "sorc_arcane_pulse":  true,
+    "sorc_arcane_pulse":  false,
+    "lancer_hit_protection":  false,
     "lancer_auto_block":  {
                               "enabled":  false,
                               "skills":  {

@@ -22,7 +22,7 @@ fn sorcerer_rig() -> Option<(Rig, Arc<Graph>)> {
     r.host
         .kernel
         .settings
-        .mutate(|s| s["delay"] = json!(0));
+        .mutate(|s| { s["delay"] = json!(0); s["sorc_arcane_pulse"] = json!(true); });
     let root = crate::test_env::reference_path("mods/ping-remover-legacy")?;
     let mut table = crate::prediction::skills::table::parse(
         &std::fs::read(root.join("skills/female/elin/Sorcerer.json")).unwrap(),

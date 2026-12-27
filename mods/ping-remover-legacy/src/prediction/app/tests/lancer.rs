@@ -12,6 +12,7 @@ fn lancer_with_speed(bonus: u32, fixed: bool) -> Option<(Rig, Arc<Graph>)> {
     let reference = crate::test_env::docs_json("native-prediction-full-reference.json")?;
     *rig.records.lock().unwrap() = json!({"abnormality":reference["scenarios"][1]["records"]});
     rig.host.kernel.settings.mutate(|settings| {
+        settings["lancer_hit_protection"] = json!(true);
         settings["lancer_entry_precast"] = json!({"enabled":true,"keyboard":{"enabled":false}});
         settings["lancer_auto_block"] = json!({"enabled":true,"skills":{
             "1":false,"3":true,"4":true,"7":false,"9":false,"12":true,"13":true,

@@ -203,6 +203,7 @@ const PR_PLUGINS: &[(&str, &str)] = &[
     ("easy_ohs", "Easy OHS"),
     ("sorc_arcane_pulse", "Sorc Arcane Pulse"),
     ("lancer_auto_block.enabled", "Lancer Auto Block"),
+    ("lancer_hit_protection", "Lancer Last Hit Protection (Spring and Onslaught)"),
     ("zerk_auto_block.enabled", "Zerk Auto Block"),
     ("lancer_entry_precast.enabled", "Lancer Entry Precast (Experimental, might cause issues)"),
 ];
@@ -1765,7 +1766,7 @@ mod tests {
         );
         assert_eq!(
             PR_PLUGINS.iter().map(|p| p.0).collect::<Vec<_>>(),
-            ["easy_ohs", "sorc_arcane_pulse", "lancer_auto_block.enabled",
+            ["easy_ohs", "sorc_arcane_pulse", "lancer_auto_block.enabled", "lancer_hit_protection",
              "zerk_auto_block.enabled", "lancer_entry_precast.enabled"]
         );
         assert_eq!(field_label("ping-remover-legacy", "maxAcceptedJitter"), "Max Accepted Jitter");
@@ -1775,6 +1776,7 @@ mod tests {
             ("easy_ohs", "Easy OHS"),
             ("sorc_arcane_pulse", "Sorc Arcane Pulse"),
             ("lancer_auto_block.enabled", "Lancer Auto Block"),
+            ("lancer_hit_protection", "Lancer Last Hit Protection (Spring and Onslaught)"),
             ("zerk_auto_block.enabled", "Zerk Auto Block"),
             ("lancer_entry_precast.enabled", "Lancer Entry Precast (Experimental, might cause issues)"),
         ] {
