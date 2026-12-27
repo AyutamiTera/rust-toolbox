@@ -207,6 +207,18 @@ pub fn apply(tables: &Tables, job: u32, menma: bool) -> Result<()> {
             // The level 15 charge talent, as fast as the server charged in the recorded fights.
             set_talent(tables, 3, "840330-15", "chargeSpeed", 0.3)?;
         }
+        10 => {
+            // Bull Rush ranks II, VI, IX shipped with useDest [0, 0] instead of [0, 2]
+            // like the other six ranks, emitting an empty (0, 0, 0) dash destination.
+            for id in [50200, 50600, 50900] {
+                if tables.info(id).is_some() {
+                    tables.edit(id, |skill| {
+                        skill["useDest"] = json!([0, 2]);
+                        Ok(())
+                    })?;
+                }
+            }
+        }
         11 => {
             for id in tables.ids() {
                 match id / 10000 {

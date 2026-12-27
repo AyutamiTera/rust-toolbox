@@ -480,7 +480,17 @@ impl Evaluate<'_> {
             // (such as Beast Fury 370130) that do not chain into that base skill.
             let zerk_unleash_redirect =
                 job == 3 && [340131, 350131, 360131].contains(&skill) && redirect.is_some();
-            if can_chain || (redirect.is_some() && !zerk_unleash_redirect) || same_base {
+            // Brawler Rhythmic Blows (family 26): each blow applies the marker buff
+            // (10153190-10153195) that redirects the next press to the following blow.
+            // The marker only selects which blow comes next. It must not cancel a blow
+            // that is still running, or a held/spammed key burns through every stage and
+            // lands on the finisher. The normal rear-cancel window below decides when.
+            let rhythmic_blows_redirect =
+                job == 10 && base == 26 && current_base == 26 && redirect.is_some();
+            if can_chain
+                || (redirect.is_some() && !zerk_unleash_redirect && !rhythmic_blows_redirect)
+                || same_base
+            {
                 let mut plan = Plan::new(skill)
                     .flag("chain", can_chain)
                     .time(calculate(pending)?)
@@ -629,9 +639,12 @@ impl Evaluate<'_> {
             job == 11 && [80251, 80252].contains(&current_id) && [210111, 210113].contains(&skill);
         let zerk_unleash_redirect =
             job == 3 && [340131, 350131, 360131].contains(&skill) && redirect.is_some();
+        let rhythmic_blows_self_redirect =
+            job == 10 && base == 26 && skill == current_id && redirect.is_some();
         if (requested_pending == 2.
             && ![9., 28.].contains(&requested_type)
             && !zerk_unleash_redirect
+            && !rhythmic_blows_self_redirect
             || boomerang)
             && (current_ref.map_or(f64::NAN, |c| c.type_id_raw) > 36.
                 || ![3., 9., 21., 35., 41., 53.].contains(&current_type)
