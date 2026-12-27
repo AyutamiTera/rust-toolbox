@@ -5,6 +5,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -24,7 +25,7 @@ pub struct Popup {
     preferences: Preferences,
     /// The settings it took over from the meter last.
     synced: Option<Arc<Preferences>>,
-    items: Vec<(u64, Notify, Instant)>,
+    items: VecDeque<(u64, Notify, Instant)>,
     next_id: u64,
     rendered_size: (f32, f32),
     geometry_dirty: bool,
@@ -48,9 +49,14 @@ fn card_height(notification: &Notify) -> f32 {
     }
 }
 fn cards_height<'a>(cards: impl Iterator<Item = &'a Notify>, scale: f32) -> f32 {
-    let heights: Vec<_> = cards.map(card_height).collect();
-    let gaps = heights.len().saturating_sub(1) as f32 * 6.;
-    (heights.iter().sum::<f32>() + gaps).max(CARD) * scale
+    let mut count = 0usize;
+    let mut sum = 0.0f32;
+    for card in cards {
+        count += 1;
+        sum += card_height(card);
+    }
+    let gaps = count.saturating_sub(1) as f32 * 6.;
+    (sum + gaps).max(CARD) * scale
 }
 pub fn popup_width(scale: f32) -> f32 {
     280. * scale.max(0.5)
@@ -132,11 +138,11 @@ impl Popup {
             } else {
                 let id = self.next_id;
                 self.next_id += 1;
-                self.items.push((id, notification, now));
+                self.items.push_back((id, notification, now));
             }
         }
         while self.items.len() > 6 {
-            self.items.remove(0);
+            self.items.pop_front();
         }
     }
     pub fn show(
@@ -337,7 +343,7 @@ impl Popup {
                         meter_id,
                         preferences: prefs_init,
                         synced: None,
-                        items: Vec::new(),
+                        items: VecDeque::new(),
                         next_id: 1,
                         rendered_size: (popup_width(scale), init_height),
                         geometry_dirty: false,
@@ -474,7 +480,9 @@ impl Render for Popup {
                     ),
             );
         }
-        root
+        gpui::image_cache(gpui::retain_all("popup-images"))
+            .size_full()
+            .child(root)
     }
 }
 /// Plays an alert on a thread of its own. Speech and music need a thread that no other

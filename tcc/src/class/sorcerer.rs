@@ -53,7 +53,7 @@ impl Sorcerer {
         if !t.game.is_me(effect.target) { return; }
         match effect.id {
             FIRE_ICE_FUSION if new => {
-                let fusion = t.db.abnormality(FIRE_ICE_FUSION).map(|ab| Skill::from_abnormality(ab, Class::Sorcerer));
+                let fusion = t.db.abnormality(FIRE_ICE_FUSION).as_deref().map(|ab| Skill::from_abnormality(ab, Class::Sorcerer));
                 if let Some(fusion) = fusion { crate::cooldowns::start_precooldown(t, &fusion, effect.duration); }
             }
             id if MANA_BOOST.contains(&id) => {

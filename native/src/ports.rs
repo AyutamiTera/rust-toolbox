@@ -136,7 +136,7 @@ pub fn revision_matches(info: &toolbox_core::ModInfo, files: &BTreeMap<String, S
 pub(crate) fn label(id: &str) -> &str {
     revisions_shared()[id]["label"].as_str().unwrap_or(id)
 }
-type Poll = Arc<dyn Fn(&mut Dispatch) -> Result<()> + Send + Sync>;
+pub(crate) type Poll = Arc<dyn Fn(&mut Dispatch) -> Result<()> + Send + Sync>;
 pub(crate) struct Port {
     pub(crate) owner: Owner,
     pub(crate) settings: Option<Arc<Settings>>,
@@ -205,6 +205,7 @@ pub struct Manager {
     active: Mutex<indexmap::IndexMap<String, Port>>,
     /// The checks `tick` runs, in the order of `active`; rebuilt after `active` changes.
     polls: Mutex<Option<Arc<[(Owner, Poll)]>>>,
+    polls_gen: AtomicU64,
     mod_config_seq_seen: AtomicU64,
     macro_config_seen: AtomicU64,
     reload_seq_seen: AtomicU64,
@@ -243,6 +244,7 @@ impl Manager {
             services,
             active: Mutex::new(indexmap::IndexMap::new()),
             polls: Mutex::new(None),
+            polls_gen: AtomicU64::new(1),
         })
     }
     pub fn load(&self, id: &str, dispatch: &mut Dispatch) -> Result<bool> {
@@ -309,7 +311,7 @@ impl Manager {
         ) {
             Ok(port) => {
                 self.active.lock().unwrap().insert(id, port);
-                *self.polls.lock().unwrap() = None;
+                self.invalidate_polls();
                 Ok(true)
             }
             Err(error) => {
@@ -343,7 +345,7 @@ impl Manager {
             self.unload_inner(&dependent, dispatch, shutdown)?;
         }
         let port = self.active.lock().unwrap().shift_remove(&id);
-        *self.polls.lock().unwrap() = None;
+        self.invalidate_polls();
         let Some(port) = port else { return Ok(false) };
         let payload = if shutdown {
             serde_json::json!({ "shutdown": true })
@@ -384,7 +386,7 @@ impl Manager {
             }
         }
         drop(active);
-        *self.polls.lock().unwrap() = None;
+        self.invalidate_polls();
     }
 
     pub fn control(
@@ -486,7 +488,36 @@ impl Manager {
         }
         Ok(())
     }
+    fn invalidate_polls(&self) {
+        *self.polls.lock().unwrap() = None;
+        self.polls_gen.fetch_add(1, Ordering::Release);
+    }
     pub fn tick(&self, dispatch: &mut Dispatch) {
+        self.sync_settings_and_reloads(dispatch);
+        for (_, callback) in self.polls().iter().filter(|(owner, _)| owner.is_active()) {
+            if let Err(error) = callback(dispatch) {
+                self.runtime.record_error(format!("{error:#}"));
+            }
+        }
+    }
+    pub(crate) fn tick_cached(
+        &self,
+        dispatch: &mut Dispatch,
+        cache: &mut (u64, Arc<[(Owner, Poll)]>),
+    ) {
+        self.sync_settings_and_reloads(dispatch);
+        let gen = self.polls_gen.load(Ordering::Acquire);
+        if cache.0 != gen {
+            cache.1 = self.polls();
+            cache.0 = gen;
+        }
+        for (_, callback) in cache.1.iter().filter(|(owner, _)| owner.is_active()) {
+            if let Err(error) = callback(dispatch) {
+                self.runtime.record_error(format!("{error:#}"));
+            }
+        }
+    }
+    fn sync_settings_and_reloads(&self, dispatch: &mut Dispatch) {
         self.chat.sync_settings(dispatch);
         let reload_seq = self.services.settings.reload_seq();
         if self.reload_seq_seen.load(Ordering::Acquire) != reload_seq {
@@ -526,11 +557,6 @@ impl Manager {
                     self.chat.log(&message);
                     self.runtime.record_error(message);
                 }
-            }
-        }
-        for (_, callback) in self.polls().iter().filter(|(owner, _)| owner.is_active()) {
-            if let Err(error) = callback(dispatch) {
-                self.runtime.record_error(format!("{error:#}"));
             }
         }
     }

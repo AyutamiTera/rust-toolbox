@@ -662,7 +662,7 @@ fn skills_this_server_made_faster_are_played_that_fast() {
             abnormalities: buffs,
             passives: &passives.iter().copied().collect(),
             talents: &talent.map(|id| (id, 15)).into_iter().collect(),
-            polishing: &HashSet::new(),
+            polishing: &HashSet::default(),
         }
         .motion("C_START_SKILL", book.job, id / 10000, aspd, &rules.skill(&book, id).unwrap())
         .unwrap();

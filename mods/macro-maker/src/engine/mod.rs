@@ -11,13 +11,13 @@ use toolbox_plugin::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
+use toolbox_plugin::{FastHashMap as HashMap, FastHashSet as HashSet};
 use toolbox_input::{self as input, Binding, Event, Gesture, Session};
 mod priest;
 struct State {
@@ -129,11 +129,11 @@ impl Engine {
                 debug: false,
                 abnormal_debug: false,
                 generation: 0,
-                timers: HashSet::new(),
-                physical_repeaters: HashMap::new(),
-                cooldowns: HashMap::new(),
+                timers: HashSet::default(),
+                physical_repeaters: HashMap::default(),
+                cooldowns: HashMap::default(),
                 last_cast: Arc::new(AtomicU32::new(0)),
-                emulated: HashMap::new(),
+                emulated: HashMap::default(),
                 last_time: None,
                 last_speed: None,
                 repeater_enabled: !toolbox_plugin::settings::truthy(&config["repeaterStartSuspended"]),
@@ -141,7 +141,7 @@ impl Engine {
                     !toolbox_plugin::settings::truthy(&config["repeaterStartSuspended"]),
                 )),
                 repeater_gen: Arc::new(AtomicU64::new(0)),
-                independent_repeats: HashMap::new(),
+                independent_repeats: HashMap::default(),
                 hook_observes_chat: false,
             }),
             root: root.to_owned(),
@@ -1105,7 +1105,7 @@ impl Engine {
         Ok(())
     }
     pub fn initial_load(self: &Arc<Self>) -> Result<()> {
-        if self.game.snapshot().state == toolbox_plugin::game::State::Ingame
+        if self.game.state() == toolbox_plugin::game::State::Ingame
             && self.state.lock().unwrap().file.is_none()
         {
             self.load(None)?;
@@ -1143,7 +1143,7 @@ mod tests {
     impl FakeSession {
         fn new(use_native_repeat: bool) -> Arc<Self> {
             Arc::new(Self {
-                down: Mutex::new(HashSet::new()),
+                down: Mutex::new(HashSet::default()),
                 taps: Mutex::new(Vec::new()),
                 repeats: Mutex::new(Vec::new()),
                 use_native_repeat,
@@ -1262,8 +1262,8 @@ mod tests {
             }),
             settings: bank,
             random,
-            labels: HashMap::new(),
-            reloadable: HashSet::new(),
+            labels: std::collections::HashMap::new(),
+            reloadable: std::collections::HashSet::new(),
             ping_cache: Default::default(),
         };
         let engine = Engine::new(

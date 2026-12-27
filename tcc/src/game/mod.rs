@@ -7,7 +7,8 @@
 use crate::{abnormality::AbnormalityDuration, chat, dashboard, enums::*, interop::discord, notifications, packet::{Packet, Read},
     settings, text, Event, GameAction, Module, Tcc, UiAction, WindowId};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, HashMap}, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
+use toolbox_core::FastHashMap;
 
 pub mod account;
 pub mod daily;
@@ -45,8 +46,8 @@ pub struct Game {
     pub friends: FriendList,
     pub account: Account,
     pub block_list: Vec<String>,
-    pub nearby_npcs: HashMap<u64, String>,
-    pub nearby_players: HashMap<u64, (String, Class)>,
+    pub nearby_npcs: FastHashMap<u64, String>,
+    pub nearby_players: FastHashMap<u64, (String, Class)>,
     pub server: Server,
     /// The language the game itself runs in (`EUR`, `RUS`...), empty if unknown.
     pub client_language: String,
@@ -61,7 +62,7 @@ pub struct Game {
     pub account_name_hash: String,
     pub ep: ep::State,
     /// The pictures of the guilds seen so far, by guild id.
-    pub guild_logos: HashMap<u32, Arc<GuildLogo>>,
+    pub guild_logos: FastHashMap<u32, Arc<GuildLogo>>,
     loading_ends: Option<i64>,
     /// The first vanguard list after a login still belongs to the character before.
     skip_vanguard: bool,
@@ -70,9 +71,9 @@ pub struct Game {
 impl Default for Game {
     fn default() -> Self {
         Self { message_names: Default::default(), me: Player::default(), group: GroupInfo::default(), guild: GuildInfo::default(), friends: FriendList::default(),
-            account: Account::default(), block_list: vec![], nearby_npcs: HashMap::new(), nearby_players: HashMap::new(),
+            account: Account::default(), block_list: vec![], nearby_npcs: FastHashMap::default(), nearby_players: FastHashMap::default(),
             server: Server::default(), client_language: String::new(), zone: 0, logged: false, loading_screen: true, encounter: false, in_game_chat_open: false,
-            in_game_ui_on: true, connected: false, account_name_hash: String::new(), ep: ep::State::default(), guild_logos: HashMap::new(),
+            in_game_ui_on: true, connected: false, account_name_hash: String::new(), ep: ep::State::default(), guild_logos: FastHashMap::default(),
             loading_ends: None, skip_vanguard: false, greeted: false }
     }
 }
@@ -188,7 +189,7 @@ pub fn channel_name(t: &Tcc, channel: ChatChannel) -> String {
 /// `RegionsDatabase.GetZoneName` for a place on the map; the section's number when it is not known.
 pub fn section_name(t: &Tcc, world: u32, guard: u32, section: u32) -> String {
     let found = t.db.worlds.get(&world).and_then(|w| w.guards.get(&guard)).and_then(|g| g.sections.get(&section));
-    found.map_or_else(|| section.to_string(), |s| t.db.regions.get(&s.name_id).cloned().unwrap_or_else(|| format!("Unknown ({})", s.name_id)))
+    found.map_or_else(|| section.to_string(), |s| t.db.regions.get(&s.name_id).map_or_else(|| format!("Unknown ({})", s.name_id), str::to_owned))
 }
 
 // ---- told from outside
@@ -335,7 +336,7 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
 
         // ---- who is around
         "S_SPAWN_NPC" => {
-            let name = t.db.monster(p.u32("templateId"), p.u32("huntingZoneId")).map(|monster| monster.name.clone());
+            let name = t.db.monster(p.u32("templateId"), p.u32("huntingZoneId")).map(|monster| monster.name.to_owned());
             if let Some(name) = name { t.game.nearby_npcs.insert(p.u64("gameId"), name); }
         }
         "S_DESPAWN_NPC" => { t.game.nearby_npcs.remove(&p.u64("gameId")); }
@@ -457,7 +458,7 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
         }
         "S_TRADE_BROKER_DEAL_SUGGESTED" => {
             let (id, amount, name) = (p.u32("item"), p.i64("amount"), p.str("name"));
-            let item = t.db.item(id).map_or_else(|| id.to_string(), |item| item.name.clone());
+            let item = t.db.item(id).map_or_else(|| id.to_string(), |item| item.name.to_owned());
             let offer = format!("New broker offer for {amount} <{item}> from {name}");
             tell_away(t, &offer, "Broker offer", &format!("New broker offer for {amount} **<{item}>**"), name);
         }
@@ -552,9 +553,9 @@ fn on_guild_quest(t: &mut Tcc, p: &Packet) {
     let zone = p.u32("zoneId") & 0xFFFF;
     let template = match p.u32("templateId") { id if id & 0xFFFF == 0 => id >> 16, id => id };
     let quest = p.str("quest").split('@').find(|part| part.starts_with("GuildQuest")).and_then(|part| part.split(':').nth(1)?.trim().parse::<u32>().ok());
-    let quest = quest.and_then(|id| t.db.guild_quests.get(&id)).map_or("Defeat Guild BAM", String::as_str);
-    let npc = t.db.monster(template, zone).map_or_else(|| format!("Unknown npc ({zone}, {template})"), |monster| monster.name.clone());
-    let place = t.db.zones.get(&zone).cloned().unwrap_or_else(|| format!("Unknown zone ({zone})"));
+    let quest = quest.and_then(|id| t.db.guild_quests.get(&id)).unwrap_or("Defeat Guild BAM");
+    let npc = t.db.monster(template, zone).map_or_else(|| format!("Unknown npc ({zone}, {template})"), |monster| monster.name.to_owned());
+    let place = t.db.zones.get(&zone).map_or_else(|| format!("Unknown zone ({zone})"), str::to_owned);
     let parameters = format!("@0\u{b}questName\u{b}{quest}\u{b}npcName\u{b}{npc}\u{b}zoneName\u{b}{place}");
     chat::system::analyze(t, &parameters, "SMT_GQUEST_URGENT_NOTIFY");
 }

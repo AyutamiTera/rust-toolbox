@@ -26,7 +26,7 @@ pub(super) struct Lancer {
     owed: Option<u32>,
     /// Unanswered casts in send order. Nothing after a refused one is sent, or
     /// a main would overtake its entry and land as the slow unchained variant.
-    resends: Vec<Resend>,
+    resends: std::collections::VecDeque<Resend>,
     ticking: bool,
 }
 
@@ -216,7 +216,7 @@ impl Emulator {
                 let span = COMBO_MS / if speed > 0. { speed } else { 1. };
                 (span, now + span)
             });
-        self.state.lock().unwrap().lancer.resends.push(Resend {
+        self.state.lock().unwrap().lancer.resends.push_back(Resend {
             local,
             cast,
             blocks_left: if block.is_some() { BLOCK_RESENDS } else { 0 },
@@ -282,10 +282,10 @@ impl Emulator {
             let mut failed = false;
             if lancer
                 .resends
-                .first()
+                .front()
                 .is_some_and(|r| r.sent && now >= r.deadline)
             {
-                let first = lancer.resends.remove(0);
+                let first = lancer.resends.pop_front().unwrap();
                 // Silence keeps the animation. A refusal nothing overturned
                 // in the whole window is final.
                 failed = first.refused && predictions.fail(first.local, current);
@@ -338,7 +338,7 @@ impl Emulator {
                 }
                 lancer
                     .resends
-                    .first_mut()
+                    .front_mut()
                     .filter(|r| r.blocks_left > 0 && predictions.awaiting(r.local))
                     .and_then(|r| {
                         r.blocks_left -= 1;

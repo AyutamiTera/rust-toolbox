@@ -16,7 +16,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use toolbox_plugin::{Dispatch, HookOptions, ParsedHookOutcome, RawHookOutcome};
+use toolbox_plugin::{Dispatch, HookOptions, RawHookOutcome};
 struct State {
     config: Value,
     hp: Vec<(String, Value)>,
@@ -135,28 +135,38 @@ pub(crate) fn install(
     )?;
     for (name, version) in [("C_PLAYER_LOCATION", 5), ("S_SPAWN_ME", 3)] {
         let scope = scope.clone();
-        runtime.hook_parsed(
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             name,
             version,
             HookOptions::default(),
-            move |_, fields, _, _| {
-                let mut state = scope.state.lock().unwrap();
-                state.location = fields
-                    .get("loc")
-                    .map(toolbox_plugin::game_model::value)
-                    .unwrap_or(Value::Null);
-                state.direction = fields
-                    .get("w")
-                    .map(toolbox_plugin::game_model::value)
-                    .unwrap_or(json!(0));
-                ParsedHookOutcome::Pass
+            move |dispatch, view, _, _| {
+                if let Some(h) = view.flat_header() {
+                    if let (Some(loc), Some(w)) = (h.vec3("loc"), h.f64("w")) {
+                        let mut state = scope.state.lock().unwrap();
+                        state.location = json!({"x": loc.x, "y": loc.y, "z": loc.z});
+                        state.direction = json!(w);
+                        return None;
+                    }
+                }
+                if let Ok(fields) = view.parsed(dispatch) {
+                    let mut state = scope.state.lock().unwrap();
+                    state.location = fields
+                        .get("loc")
+                        .map(toolbox_plugin::game_model::value)
+                        .unwrap_or(Value::Null);
+                    state.direction = fields
+                        .get("w")
+                        .map(toolbox_plugin::game_model::value)
+                        .unwrap_or(json!(0));
+                }
+                None
             },
         )?;
     }
     let source = scope.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_PLAYER_STAT_UPDATE",
@@ -166,34 +176,58 @@ pub(crate) fn install(
             13
         },
         HookOptions::default(),
-        move |dispatch, fields, _, _| {
-            let values = toolbox_plugin::game_model::packet(fields);
-            if yes(&source.state.lock().unwrap().config, "enabled") {
-                let percent = |current: &str, max: &str| {
-                    let current = values
-                        .get(current)
-                        .map(toolbox_plugin::js_number::number)
-                        .unwrap_or(f64::NAN);
-                    let max = values
-                        .get(max)
-                        .map(toolbox_plugin::js_number::number)
-                        .unwrap_or(f64::NAN);
-                    (current / max * 100.0 + 0.5).floor()
-                };
-                if let Err(error) = source
-                    .use_potions(dispatch, true, percent("hp", "maxHp"))
-                    .and_then(|_| source.use_potions(dispatch, false, percent("mp", "maxMp")))
-                {
-                    source
-                        .runtime
-                        .record_error(format!("Auto Potion: {error:#}"));
-                }
+        move |dispatch, view, _, _| {
+            if !yes(&source.state.lock().unwrap().config, "enabled") {
+                return None;
             }
-            ParsedHookOutcome::Pass
+            let (hp_pct, mp_pct) = if let Some(h) = view.flat_header() {
+                if let (Some(hp), Some(max_hp), Some(mp), Some(max_mp)) = (
+                    h.f64("hp"),
+                    h.f64("maxHp"),
+                    h.f64("mp"),
+                    h.f64("maxMp"),
+                ) {
+                    (
+                        (hp / max_hp * 100.0 + 0.5).floor(),
+                        (mp / max_mp * 100.0 + 0.5).floor(),
+                    )
+                } else {
+                    let Ok(fields) = view.parsed(dispatch) else {
+                        return None;
+                    };
+                    let values = toolbox_plugin::game_model::packet(fields);
+                    let pct = |c: &str, m: &str| {
+                        let cur = values.get(c).map(toolbox_plugin::js_number::number).unwrap_or(f64::NAN);
+                        let max = values.get(m).map(toolbox_plugin::js_number::number).unwrap_or(f64::NAN);
+                        (cur / max * 100.0 + 0.5).floor()
+                    };
+                    (pct("hp", "maxHp"), pct("mp", "maxMp"))
+                }
+            } else {
+                let Ok(fields) = view.parsed(dispatch) else {
+                    return None;
+                };
+                let values = toolbox_plugin::game_model::packet(fields);
+                let pct = |c: &str, m: &str| {
+                    let cur = values.get(c).map(toolbox_plugin::js_number::number).unwrap_or(f64::NAN);
+                    let max = values.get(m).map(toolbox_plugin::js_number::number).unwrap_or(f64::NAN);
+                    (cur / max * 100.0 + 0.5).floor()
+                };
+                (pct("hp", "maxHp"), pct("mp", "maxMp"))
+            };
+            if let Err(error) = source
+                .use_potions(dispatch, true, hp_pct)
+                .and_then(|_| source.use_potions(dispatch, false, mp_pct))
+            {
+                source
+                    .runtime
+                    .record_error(format!("Auto Potion: {error:#}"));
+            }
+            None
         },
     )?;
     let source = scope.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_ITEMLIST",
@@ -203,13 +237,16 @@ pub(crate) fn install(
             3
         },
         HookOptions::default(),
-        move |_, fields, _, _| {
-            if fields
-                .get("gameId")
-                .map(toolbox_plugin::game_model::value)
-                .and_then(|value| value.as_u64())
-                .is_some_and(|id| source.model.me.is(id))
-            {
+        move |dispatch, view, _, _| {
+            let gid = view
+                .flat_header()
+                .and_then(|h| h.u64("gameId"))
+                .or_else(|| {
+                    view.parsed(dispatch)
+                        .ok()
+                        .and_then(|fields| fields.get("gameId").and_then(toolbox_plugin::FieldValue::as_u64))
+                });
+            if gid.is_some_and(|id| source.model.me.is(id)) {
                 let mut state = source.state.lock().unwrap();
                 let hp: Vec<_> = state.hp.iter().map(|(key, _)| key.clone()).collect();
                 let mp: Vec<_> = state.mp.iter().map(|(key, _)| key.clone()).collect();
@@ -234,7 +271,7 @@ pub(crate) fn install(
                         .unwrap_or(0));
                 }
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let source = scope.clone();
@@ -396,13 +433,11 @@ impl AutoPot {
         hp: bool,
         percent: f64,
     ) -> Result<()> {
-        let game = self.game.snapshot();
+        if !self.game.is_ingame_ready() || self.model.me.mounted() {
+            return Ok(());
+        }
         let me = self.model.me.snapshot();
-        if game.state != toolbox_plugin::game::State::Ingame
-            || game.loading
-            || me["alive"] != true
-            || self.model.me.mounted()
-        {
+        if me["alive"] != true {
             return Ok(());
         }
         let (config, resurrect, values) = {

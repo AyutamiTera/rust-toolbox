@@ -47,6 +47,7 @@ pub struct MeterWindow {
     measure_cache: std::collections::HashMap<String, f32>,
     measure_scale_bits: u32,
     layout_cache: Option<RenderLayoutCache>,
+    image_cache: gpui::Entity<gpui::RetainAllImageCache>,
 }
 struct MeterHandle(gpui::WindowHandle<MeterWindow>);
 impl gpui::Global for MeterHandle {}
@@ -150,13 +151,13 @@ fn looks_the_same(old: &View, new: &View) -> bool {
         // For the time that is left.
         && bosses.iter().map(|boss| (boss.id, boss.hp)).eq(new.bosses.iter().map(|boss| (boss.id, boss.hp)))
         && (*paused, *awaiting_map, *overloaded) == (new.paused, new.awaiting_map, new.overloaded)
-        && *summary == new.summary
+        && (Arc::ptr_eq(summary, &new.summary) || *summary == new.summary)
         && *errors == new.errors
         && *current_boss == new.current_boss
         && *boss_name == new.boss_name
         && *own_player == new.own_player
         && *boss_area == new.boss_area
-        && *encounters == new.encounters
+        && (Arc::ptr_eq(encounters, &new.encounters) || *encounters == new.encounters)
 }
 /// "Hide when there's no fight" hides the meter then.
 fn has_nothing_to_show(view: Option<&View>, preferences: &Preferences) -> bool {
@@ -175,9 +176,17 @@ pub fn refresh_interval(updates_per_second: u32) -> Duration {
 impl MeterWindow {
     pub fn close(cx: &mut gpui::App) {
         crate::meter_notify::Popup::clear(cx);
+        crate::meter_boss::BossWindow::close(cx);
+        crate::meter_encounter::EncounterWindow::close(cx);
+        crate::meter_details::DetailsWindow::close(cx);
+        crate::meter_chat::Chat::close(cx);
+        crate::meter_history::History::close(cx);
+        crate::meter_settings::MeterSettings::close(cx);
+        crate::meter_events_editor::Editor::close(cx);
         if let Some(handle) = cx.try_global::<MeterHandle>().map(|entry| entry.0) {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
+        crate::meter_window::prune_closed();
     }
     pub fn open(
         controller: Arc<Mutex<Controller>>,
@@ -556,6 +565,7 @@ impl MeterWindow {
                         .detach();
                     }
                     let initial_scale_bits = preferences.scale.to_bits();
+                    let image_cache = gpui::RetainAllImageCache::new(cx);
                     Self {
                         controller,
                         views: Vec::new(),
@@ -576,6 +586,7 @@ impl MeterWindow {
                         measure_cache: std::collections::HashMap::new(),
                         measure_scale_bits: initial_scale_bits,
                         layout_cache: None,
+                        image_cache,
                     }
                 })
             },
@@ -932,9 +943,18 @@ impl Render for MeterWindow {
             self.measure_cache.shrink_to(64);
             self.measure_scale_bits = s.to_bits();
         }
-        if empty && !self.measure_cache.is_empty() {
-            self.measure_cache.clear();
-            self.measure_cache.shrink_to(64);
+        if empty {
+            if !self.measure_cache.is_empty() || self.measure_cache.capacity() > 0 {
+                self.measure_cache.clear();
+                self.measure_cache.shrink_to_fit();
+            }
+            if active.is_none() {
+                self.image_cache.update(cx, |cache, cx| {
+                    if !cache.is_empty() {
+                        cache.clear(window, cx);
+                    }
+                });
+            }
         }
         let mut measure_cached = |text: &str| -> f32 {
             if let Some(&w) = self.measure_cache.get(text) {
@@ -1713,17 +1733,19 @@ impl Render for MeterWindow {
             }
             root = root.child(footer_bar);
         }
-        root.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, _, window, _| {
-                if let Err(error) = crate::meter_window::start_drag(window) {
-                    view.controller
-                        .lock()
-                        .unwrap()
-                        .note("ERROR", format!("[Shinra] Moving compact meter: {error:#}"));
-                }
-            }),
-        )
+        gpui::image_cache(self.image_cache.clone())
+            .size_full()
+            .child(root.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, _| {
+                    if let Err(error) = crate::meter_window::start_drag(window) {
+                        view.controller
+                            .lock()
+                            .unwrap()
+                            .note("ERROR", format!("[Shinra] Moving compact meter: {error:#}"));
+                    }
+                }),
+            ))
     }
 }
 #[cfg(test)]

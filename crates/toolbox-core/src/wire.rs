@@ -46,6 +46,16 @@ impl WireSession {
         }
     }
 
+    /// Returns a processed packet buffer to the per-direction framer pool.
+    #[inline]
+    pub fn recycle_packet(&mut self, incoming: bool, buf: Vec<u8>) {
+        if incoming {
+            self.server_packets.recycle(buf);
+        } else {
+            self.client_packets.recycle(buf);
+        }
+    }
+
     pub fn feed_server(&mut self, data: &[u8]) -> Result<Vec<WireAction>> {
         let mut actions = Vec::new();
         self.feed_into(true, data, &mut actions)?;

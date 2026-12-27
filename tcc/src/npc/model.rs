@@ -117,11 +117,11 @@ pub struct Npc {
     pub selected: bool, pub shield: ShieldStatus, pub shield_since: i64,
 }
 impl Npc {
-    pub fn new(entity: u64, zone: u32, template: u32, monster: Option<&crate::db::Monster>, is_boss: bool, visible: bool, ethical: bool) -> Self {
+    pub fn new(entity: u64, zone: u32, template: u32, monster: Option<crate::db::MonsterRef<'_>>, is_boss: bool, visible: bool, ethical: bool) -> Self {
         let max_hp = monster.map_or(0, |m| m.max_hp) as f64;
         let pattern = EnragePattern::of(zone, template, max_hp, ethical);
         Self {
-            entity, zone, template, name: monster.map_or_else(|| "Unknown".into(), |m| m.name.clone()), species: monster.map_or(Species::Unknown, |m| m.species),
+            entity, zone, template, name: monster.map_or_else(|| "Unknown".into(), |m| m.name.to_owned()), species: monster.map_or(Species::Unknown, |m| m.species),
             is_boss, visible, hp: max_hp, max_hp, waiting_hp: None, has_gage: false, target: 0, aggro: AggroCircle::None, effects: vec![],
             enraged: false, pattern, next_enrage: 100. - pattern.percentage, history: vec![], open_history: true, server_sent: false, last_remaining: 0,
             enrage_seconds: pattern.duration, counting: None, bar: None, timer: TimerPattern::of(zone, template, ethical), leaving: None,

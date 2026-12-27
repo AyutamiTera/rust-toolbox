@@ -1,5 +1,5 @@
 //! Knows when you are fighting a boss, and keeps the pings of that fight.
-use std::collections::HashMap;
+use toolbox_plugin::FastHashMap as HashMap;
 
 /// A boss that is gone or healed may come right back, for example in its next phase. Unless it died,
 /// the fight goes on when that takes no longer than this.

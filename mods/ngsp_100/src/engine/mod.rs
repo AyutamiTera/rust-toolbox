@@ -12,20 +12,20 @@ use anyhow::{ensure, Context, Result};
 use data::{Rules, SkillBook};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
     path::Path,
     sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex},
 };
 use toolbox_plugin::{
     chat::Chat,
-    game::{GameState, State as GameStateKind},
+    game::GameState,
     game_model::{Model, Packet},
     library_state::Library,
     ping::Ping,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
     settings::{truthy, Settings},
-    Dispatch, FieldValue as F, HookFilter, HookOptions, ParsedHookOutcome as P, SkillId, Vec3,
+    CowHookOutcome, Dispatch, FastHashMap as HashMap, FastHashSet as HashSet, FieldValue as F,
+    HookFilter, HookOptions, ParsedHookOutcome as P, SkillId, Vec3,
 };
 
 const STAGE: (&str, u32) = ("S_ACTION_STAGE", 9);
@@ -116,8 +116,7 @@ impl Ngsp {
         if !self.flag("enabled") || !zone_ok {
             return false;
         }
-        let game = self.game.snapshot();
-        game.state == GameStateKind::Ingame && !game.loading && !game.is_tba
+        self.game.is_ingame_ready() && !self.game.is_tba()
     }
 
     fn latency(&self) -> f64 {
@@ -388,23 +387,57 @@ impl Ngsp {
         }
         for (name, version) in [STAGE, END] {
             let ngsp = self.clone();
-            runtime.hook_parsed(
+            runtime.hook_lazy_cow(
                 owner,
                 dispatch,
                 name,
                 version,
                 options(999_999.0, true),
-                move |dispatch, packet, _, _| {
-                    if !integer(packet, "gameId").is_some_and(|id| ngsp.library.is_me(id)) {
-                        return ngsp.npc_timing(packet, name);
+                move |dispatch, view, _, _| {
+                    if let Some(hdr) = view.flat_header() {
+                        if let Some(id) = hdr.u64("gameId") {
+                            if !ngsp.library.is_me(id) {
+                                if !hdr.skill("skill").is_some_and(|s| s.npc)
+                                    || !ngsp.active()
+                                    || !ngsp.flag("advancedNpcsAttacks")
+                                {
+                                    return CowHookOutcome::Pass;
+                                }
+                            }
+                        }
                     }
-                    ngsp.handle(dispatch, name, |session, out| {
+                    let Ok(packet) = view.parsed(dispatch) else {
+                        return CowHookOutcome::Pass;
+                    };
+                    if !integer(packet, "gameId").is_some_and(|id| ngsp.library.is_me(id)) {
+                        if !skill(packet).is_some_and(|s| s.npc)
+                            || !ngsp.active()
+                            || !ngsp.flag("advancedNpcsAttacks")
+                        {
+                            return CowHookOutcome::Pass;
+                        }
+                        if name == END.0 {
+                            let now = (ngsp.clock)();
+                            ngsp.session.lock().unwrap().npc.end(packet, now);
+                            return CowHookOutcome::Pass;
+                        }
+                        let mut owned = packet.clone();
+                        return match ngsp.npc_timing(&mut owned, name) {
+                            P::Modified => CowHookOutcome::Modified(owned),
+                            P::Silenced => CowHookOutcome::Silenced,
+                            P::Pass => CowHookOutcome::Pass,
+                        };
+                    }
+                    match ngsp.handle(dispatch, name, |session, out| {
                         if name == END.0 {
                             ngsp.server_end(session, out, packet)
                         } else {
                             ngsp.server_stage(session, out, packet)
                         }
-                    })
+                    }) {
+                        P::Silenced => CowHookOutcome::Silenced,
+                        _ => CowHookOutcome::Pass,
+                    }
                 },
             )?;
         }
@@ -424,13 +457,66 @@ impl Ngsp {
             ("C_CANCEL_SKILL", 3, false),
         ] {
             let ngsp = self.clone();
-            runtime.hook_parsed(
+            runtime.hook_lazy_cow(
                 owner,
                 dispatch,
                 name,
                 version,
                 options(999_999.0, incoming),
-                move |dispatch, packet, _, _| {
+                move |dispatch, view, _, _| {
+                    if let Some(hdr) = view.flat_header() {
+                        match name {
+                            "S_INSTANT_MOVE" | "S_CREATURE_LIFE" | "S_INSTANCE_ARROW" => {
+                                if !hdr.u64("gameId").is_some_and(|id| ngsp.library.is_me(id)) {
+                                    return CowHookOutcome::Pass;
+                                }
+                                if name == "S_CREATURE_LIFE" {
+                                    if hdr.bool("alive") == Some(false) {
+                                        let _ = ngsp.handle(dispatch, name, |session, out| {
+                                            ngsp.stop(session, out, 23);
+                                            P::Pass
+                                        });
+                                    }
+                                    return CowHookOutcome::Pass;
+                                }
+                            }
+                            "S_EACH_SKILL_RESULT" => {
+                                if !hdr.u64("target").is_some_and(|id| ngsp.library.is_me(id)) {
+                                    return CowHookOutcome::Pass;
+                                }
+                            }
+                            "S_ABNORMALITY_BEGIN" | "S_ABNORMALITY_REFRESH" | "S_ABNORMALITY_END" => {
+                                if !hdr.u64("target").is_some_and(|id| ngsp.library.is_me(id)) {
+                                    return CowHookOutcome::Pass;
+                                }
+                                if let Some(id) = hdr.u32("id") {
+                                    let _ = ngsp.handle(dispatch, name, |session, _| {
+                                        session.play.buff(id, name == "S_ABNORMALITY_END");
+                                        P::Pass
+                                    });
+                                    return CowHookOutcome::Pass;
+                                }
+                            }
+                            "S_CREST_MESSAGE" => {
+                                if let Some(kind) = hdr.u32("type") {
+                                    if kind != 6 {
+                                        return CowHookOutcome::Pass;
+                                    }
+                                    if let Some(skill) = hdr.u32("skill").or_else(|| hdr.skill("skill").map(|s| s.id)) {
+                                        let _ = ngsp.handle(dispatch, name, |session, _| {
+                                            ngsp.cooldown_reset(session, skill);
+                                            P::Pass
+                                        });
+                                        return CowHookOutcome::Pass;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let Ok(packet) = view.parsed(dispatch) else {
+                        return CowHookOutcome::Pass;
+                    };
                     let me = |key: &str| integer(packet, key).is_some_and(|id| ngsp.library.is_me(id));
                     let mine = match name {
                         "S_INSTANT_MOVE" | "S_CREATURE_LIFE" | "S_INSTANCE_ARROW" => me("gameId"),
@@ -438,9 +524,9 @@ impl Ngsp {
                         _ => true,
                     };
                     if !mine {
-                        return P::Pass;
+                        return CowHookOutcome::Pass;
                     }
-                    ngsp.handle(dispatch, name, |session, out| {
+                    match ngsp.handle(dispatch, name, |session, out| {
                         match name {
                             "S_CANNOT_START_SKILL" => return ngsp.rejected(session, out, packet),
                             "S_CONNECT_SKILL_ARROW" => return ngsp.linked(session, packet),
@@ -475,15 +561,22 @@ impl Ngsp {
                             }
                         }
                         P::Pass
-                    })
+                    }) {
+                        P::Silenced => CowHookOutcome::Silenced,
+                        _ => CowHookOutcome::Pass,
+                    }
                 },
             )?;
         }
         for (name, carried) in [("S_STICK_TO_USER_START", true), ("S_STICK_TO_USER_END", false)] {
             let ngsp = self.clone();
             let version = if carried { 1 } else { 2 };
-            runtime.hook_parsed_readonly(owner, dispatch, name, version, options(999_999.0, true), move |_, packet, _, _| {
-                if integer(packet, "target").is_some_and(|id| ngsp.library.is_me(id)) {
+            runtime.hook_lazy_readonly(owner, dispatch, name, version, options(999_999.0, true), move |dispatch, view, _, _| {
+                let target = view
+                    .flat_header()
+                    .and_then(|h| h.u64("target"))
+                    .or_else(|| view.parsed(dispatch).ok().and_then(|p| integer(p, "target")));
+                if target.is_some_and(|id| ngsp.library.is_me(id)) {
                     ngsp.session.lock().unwrap().play.carried = carried;
                 }
                 None
@@ -495,14 +588,21 @@ impl Ngsp {
             None
         })?;
         let ngsp = self.clone();
-        runtime.hook_parsed_readonly(
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             "S_LOAD_TOPO",
             3,
             options(999_999.0, true),
-            move |dispatch, packet, _, _| {
-                let zone = integer(packet, "zone").and_then(|id| u32::try_from(id).ok());
+            move |dispatch, view, _, _| {
+                let zone = view
+                    .flat_header()
+                    .and_then(|h| h.u32("zone"))
+                    .or_else(|| {
+                        view.parsed(dispatch)
+                            .ok()
+                            .and_then(|p| integer(p, "zone").and_then(|id| u32::try_from(id).ok()))
+                    });
                 ngsp.reported("S_LOAD_TOPO", ngsp.reset(dispatch, false, zone != Some(118)));
                 ngsp.session.lock().unwrap().zone = zone;
                 None
@@ -534,59 +634,83 @@ impl Ngsp {
         self.install_cooldowns(runtime, dispatch)?;
         self.install_player_inputs(runtime, dispatch)?;
         let ngsp = self.clone();
-        runtime.hook_parsed(
+        runtime.hook_lazy_cow(
             owner,
             dispatch,
             "S_CREATURE_ROTATE",
             2,
             options(999_999.0, true),
-            move |_, packet, _, _| {
-                if !ngsp.active()
-                    || !ngsp.flag("advancedNpcsAttacks")
-                    || integer(packet, "gameId").is_some_and(|id| ngsp.library.is_me(id))
-                {
-                    return P::Pass;
+            move |dispatch, view, _, _| {
+                if !ngsp.active() || !ngsp.flag("advancedNpcsAttacks") {
+                    return CowHookOutcome::Pass;
                 }
-                let Some(F::UInt32(time)) = packet.get_mut("time") else {
-                    return P::Pass;
+                if let Some(hdr) = view.flat_header() {
+                    if hdr.u64("gameId").is_some_and(|id| ngsp.library.is_me(id)) {
+                        return CowHookOutcome::Pass;
+                    }
+                    if let Some(time) = hdr.u32("time") {
+                        let adjusted = time.saturating_sub(ngsp.latency() as u32);
+                        if adjusted == time {
+                            return CowHookOutcome::Pass;
+                        }
+                    }
+                }
+                let Ok(packet) = view.parsed(dispatch) else {
+                    return CowHookOutcome::Pass;
+                };
+                if integer(packet, "gameId").is_some_and(|id| ngsp.library.is_me(id)) {
+                    return CowHookOutcome::Pass;
+                }
+                let Some(F::UInt32(time)) = packet.get("time") else {
+                    return CowHookOutcome::Pass;
                 };
                 let adjusted = time.saturating_sub(ngsp.latency() as u32);
                 if adjusted == *time {
-                    return P::Pass;
+                    return CowHookOutcome::Pass;
                 }
-                *time = adjusted;
-                P::Modified
+                let mut owned = packet.clone();
+                owned.insert("time".into(), F::UInt32(adjusted));
+                CowHookOutcome::Modified(owned)
             },
         )?;
         let ngsp = self.clone();
-        runtime.hook_parsed(
+        runtime.hook_lazy_cow(
             owner,
             dispatch,
             "S_START_USER_PROJECTILE",
             9,
             options(999_999.0, true),
-            move |_, packet, _, _| {
+            move |dispatch, view, _, _| {
+                if !ngsp.active() || !ngsp.flag("advancedProjectiles") {
+                    return CowHookOutcome::Pass;
+                }
+                if let Some(hdr) = view.flat_header() {
+                    if hdr.u64("gameId").is_some_and(|id| ngsp.library.is_me(id)) {
+                        return CowHookOutcome::Pass;
+                    }
+                }
+                let Ok(packet) = view.parsed(dispatch) else {
+                    return CowHookOutcome::Pass;
+                };
                 let Some(game_id) = integer(packet, "gameId") else {
-                    return P::Pass;
+                    return CowHookOutcome::Pass;
                 };
                 // Own projectile speed can affect when the client reports a hit.
-                if ngsp.library.is_me(game_id)
-                    || !ngsp.active()
-                    || !ngsp.flag("advancedProjectiles")
-                {
-                    return P::Pass;
+                if ngsp.library.is_me(game_id) {
+                    return CowHookOutcome::Pass;
                 }
                 let (Some(F::Float(distance)), Some(F::Float(speed))) =
                     (packet.get("distance"), packet.get("speed"))
                 else {
-                    return P::Pass;
+                    return CowHookOutcome::Pass;
                 };
                 let Some(speed) = timing::projectile_speed(*distance, *speed, ngsp.latency())
                 else {
-                    return P::Pass;
+                    return CowHookOutcome::Pass;
                 };
-                packet.insert("speed".into(), F::Float(speed));
-                P::Modified
+                let mut owned = packet.clone();
+                owned.insert("speed".into(), F::Float(speed));
+                CowHookOutcome::Modified(owned)
             },
         )?;
         let ngsp = self.clone();
@@ -662,20 +786,67 @@ impl Ngsp {
     ) -> Result<()> {
         for name in ["S_START_COOLTIME_SKILL", "S_DECREASE_COOLTIME_SKILL"] {
             let ngsp = self.clone();
-            runtime.hook_parsed(
+            runtime.hook_lazy_cow(
                 &self.owner,
                 dispatch,
                 name,
                 3,
                 options(999_999.0, true),
-                move |_, packet, _, _| {
+                move |dispatch, view, _, _| {
+                    if let Some(hdr) = view.flat_header() {
+                        if let Some(input) = hdr.skill("skill") {
+                            if let Some(duration) = hdr
+                                .u32("cooldown")
+                                .or_else(|| hdr.i32("cooldown").map(|v| v.max(0) as u32))
+                            {
+                                let now = (ngsp.clock)();
+                                let sooner = if ngsp.active() && ngsp.flag("advancedCooldowns") {
+                                    ngsp.latency() as u32
+                                } else {
+                                    0
+                                };
+                                let visible = duration.saturating_sub(sooner);
+                                {
+                                    let mut session = ngsp.session.lock().unwrap();
+                                    session.cooldowns.retain(|_, until| *until > now);
+                                    if duration > 0 {
+                                        session
+                                            .cooldowns
+                                            .insert(input.id, now.saturating_add(u64::from(visible)));
+                                    } else {
+                                        session.cooldowns.remove(&input.id);
+                                    }
+                                }
+                                if visible == duration {
+                                    return CowHookOutcome::Pass;
+                                }
+                                let Ok(packet) = view.parsed(dispatch) else {
+                                    return CowHookOutcome::Pass;
+                                };
+                                let signed = matches!(packet.get("cooldown"), Some(F::Int32(_)));
+                                let mut owned = packet.clone();
+                                owned.insert(
+                                    "cooldown".into(),
+                                    if signed {
+                                        F::Int32(visible as i32)
+                                    } else {
+                                        F::UInt32(visible)
+                                    },
+                                );
+                                return CowHookOutcome::Modified(owned);
+                            }
+                        }
+                    }
+                    let Ok(packet) = view.parsed(dispatch) else {
+                        return CowHookOutcome::Pass;
+                    };
                     let Some(input) = skill(packet) else {
-                        return P::Pass;
+                        return CowHookOutcome::Pass;
                     };
                     let (duration, signed) = match packet.get("cooldown") {
                         Some(F::Int32(value)) => ((*value).max(0) as u32, true),
                         Some(F::UInt32(value)) => (*value, false),
-                        _ => return P::Pass,
+                        _ => return CowHookOutcome::Pass,
                     };
                     let now = (ngsp.clock)();
                     let sooner = if ngsp.active() && ngsp.flag("advancedCooldowns") { ngsp.latency() as u32 } else { 0 };
@@ -691,9 +862,10 @@ impl Ngsp {
                     }
                     drop(session);
                     if visible == duration {
-                        return P::Pass;
+                        return CowHookOutcome::Pass;
                     }
-                    packet.insert(
+                    let mut owned = packet.clone();
+                    owned.insert(
                         "cooldown".into(),
                         if signed {
                             F::Int32(visible as i32)
@@ -701,7 +873,7 @@ impl Ngsp {
                             F::UInt32(visible)
                         },
                     );
-                    P::Modified
+                    CowHookOutcome::Modified(owned)
                 },
             )?;
         }
@@ -769,7 +941,7 @@ impl Ngsp {
                             .filter_map(F::as_object)
                             .filter_map(|entry| Some((integer(entry, "group")? as u32, integer(entry, "id")? as u32)))
                             .collect(),
-                        _ => HashMap::new(),
+                        _ => HashMap::default(),
                     };
                     let mut session = ngsp.session.lock().unwrap();
                     session.polishing_levels = levels;

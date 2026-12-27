@@ -4,20 +4,14 @@ use crate::compact_attributes::{Cell, Pool};
 use anyhow::{Context, Result};
 use flate2::read::ZlibDecoder;
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    io::Read,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::HashMap, io::Read, sync::Arc};
 
 const ASURA_GUNNER_ZLIB: &[u8] = include_bytes!("../../../assets/asura-gunner-skills.zlib");
 
-static RAW_RACE_TABLES: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
-
-fn race_tables() -> Result<&'static HashMap<String, Vec<u8>>> {
-    if let Some(map) = RAW_RACE_TABLES.get() {
-        return Ok(map);
-    }
+/// Inflates and extracts only the requested Asura Gunner race table (e.g. `female`, `elin`),
+/// dropping the decompressed archive immediately so no permanent multi-race copy stays in RAM.
+pub fn raw_table_bytes(gender: &str, race: &str) -> Result<Option<Vec<u8>>> {
+    let target = format!("{gender}/{race}/Gunner");
     let mut decoder = ZlibDecoder::new(ASURA_GUNNER_ZLIB);
     let mut inflated = Vec::new();
     decoder
@@ -26,32 +20,23 @@ fn race_tables() -> Result<&'static HashMap<String, Vec<u8>>> {
     let parsed: HashMap<String, Box<serde_json::value::RawValue>> =
         serde_json::from_slice(&inflated)
             .context("Failed to parse embedded Asura Gunner skill tables")?;
-    let mut out = HashMap::with_capacity(parsed.len());
-    for (key, raw) in parsed {
-        out.insert(key, raw.get().as_bytes().to_vec());
-    }
-    let _ = RAW_RACE_TABLES.set(out);
-    Ok(RAW_RACE_TABLES.get().unwrap())
-}
-
-/// Returns the raw JSON bytes for an Asura Gunner race table (e.g. `female`, `elin`).
-pub fn raw_table_bytes(gender: &str, race: &str) -> Result<Option<&'static [u8]>> {
-    let key = format!("{gender}/{race}/Gunner");
-    Ok(race_tables()?.get(&key).map(Vec::as_slice))
+    Ok(parsed
+        .get(&target)
+        .map(|raw| raw.get().as_bytes().to_vec()))
 }
 
 /// Parses an embedded Asura Gunner race table directly into a compact `Pool`.
 pub fn load_packed(gender: &str, race: &str) -> Result<(Arc<Pool>, Vec<(String, Cell)>)> {
     let bytes = raw_table_bytes(gender, race)?
         .with_context(|| format!("No embedded Asura Gunner skill table for {gender}/{race}"))?;
-    table::parse_into_pool(bytes)
+    table::parse_into_pool(&bytes)
 }
 
 /// Parses an embedded Asura Gunner race table as a `serde_json::Value` (primarily for tests).
 pub fn load_value(gender: &str, race: &str) -> Result<Value> {
     let bytes = raw_table_bytes(gender, race)?
         .with_context(|| format!("No embedded Asura Gunner skill table for {gender}/{race}"))?;
-    table::parse(bytes)
+    table::parse(&bytes)
 }
 
 /// Returns the Gunner entry from `ping-remover-asura/skills.json`.

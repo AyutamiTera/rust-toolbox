@@ -19,15 +19,16 @@ pub use catalog::{
 };
 pub use codec::{
     build_system_message, compile_def_str, parse_system_message, CompiledDefinition, Name,
-    CompiledFieldType, Customize, FieldValue, FlatArray, FlatField, FlatFieldKind, FlatLayout,
-    FlatReader, ParsedSystemMessage, SkillId, Vec3,
+    CompiledFieldType, Customize, FieldValue, FlatArray, FlatField, FlatFieldKind,
+    FlatHeaderReader, FlatLayout, FlatReader, ParsedSystemMessage, SkillId, Vec3,
 };
 pub use crypto::{
     get_crypto, shift_key, xor_key, PacketBuffer, PacketIntegrity, PaddingTable, Session, Sha0,
     TeraCrypto,
 };
 pub use dispatch::{
-    CowHookOutcome, Dispatch, EmittedPacket, EventMetadata, HookEntry, HookFilter, HookKind,
+    CowHookOutcome, Dispatch, EmittedPacket, EventMetadata, FastHashMap, FastHashSet,
+    FastIntBuildHasher, FastIntHasher, FastU16BuildHasher, HookEntry, HookFilter, HookKind,
     HookOptions, PacketView, ParsedHookOutcome, RawHookOutcome,
 };
 pub use profile::{

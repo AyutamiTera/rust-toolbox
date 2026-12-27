@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.3"
+version = "0.4.4-beta.1"
 edition = "2021"
 license = "MIT"
 
@@ -52,8 +52,51 @@ lto = "thin"
 codegen-units = 8
 strip = "symbols"
 
-# Every packet goes through this small crate.
+# Every packet and hot combat path goes through these runtime crates;
+# keep cold UI and dependency crates at opt-level = "s" to stay RAM-lean.
 [profile.release.package.toolbox-core]
+opt-level = 3
+
+[profile.release.package.toolbox-compact]
+opt-level = 3
+
+[profile.release.package.toolbox-plugin]
+opt-level = 3
+
+[profile.release.package.toolbox-gpk]
+opt-level = 3
+
+[profile.release.package.toolbox-input]
+opt-level = 3
+
+[profile.release.package.toolbox-native]
+opt-level = 3
+
+[profile.release.package.toolbox-meter]
+opt-level = 3
+
+[profile.release.package.toolbox-tcc]
+opt-level = 3
+
+[profile.release.package.toolbox-mod-ping-remover-legacy]
+opt-level = 3
+
+[profile.release.package.toolbox-mod-ngsp-100]
+opt-level = 3
+
+[profile.release.package.toolbox-mod-fps-utils]
+opt-level = 3
+
+[profile.release.package.toolbox-mod-macro-maker]
+opt-level = 3
+
+[profile.release.package.toolbox-mod-tera-guide]
+opt-level = 3
+
+[profile.release.package.toolbox-mod-lotus-cycle]
+opt-level = 3
+
+[profile.release.package.toolbox-mod-tcc]
 opt-level = 3
 
 # Opt-in meter development builds omit large debug symbols. Shipping builds

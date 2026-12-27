@@ -15,7 +15,10 @@ use std::{
         Arc, Mutex,
     },
 };
-use toolbox_core::{codec::CompiledDefinition, Dispatch, FieldValue, HookFilter, HookOptions, Name};
+use toolbox_core::{
+    codec::CompiledDefinition, Dispatch, FastHashMap, FastHashSet, FieldValue, FlatHeaderReader,
+    HookFilter, HookOptions, Name,
+};
 fn minimum(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
@@ -399,12 +402,12 @@ struct State {
     entities: IndexMap<u64, Entity>,
     legacy: IndexMap<u64, Legacy>,
     groups: HashMap<String, IndexSet<u64>>,
-    action_positions: std::collections::HashSet<u64>,
-    spawn_positions: std::collections::HashSet<u64>,
+    action_positions: FastHashSet<u64>,
+    spawn_positions: FastHashSet<u64>,
     party: IndexMap<u64, Value>,
     unset: Vec<Value>,
     buffer: IndexMap<u32, Vec<Value>>,
-    sizes: HashMap<u32, Value>,
+    sizes: FastHashMap<u32, Value>,
 }
 pub struct Library {
     state: Mutex<State>,
@@ -415,6 +418,7 @@ pub struct Library {
     in_combat: AtomicBool,
     has_weapon: AtomicBool,
     moving: AtomicBool,
+    has_party: AtomicBool,
     aspd_bits: AtomicU64,
     stamina_bits: AtomicU64,
     clock: Millis,
@@ -467,7 +471,7 @@ impl Library {
                 party: IndexMap::new(),
                 unset: vec![],
                 buffer: IndexMap::new(),
-                sizes: HashMap::new(),
+                sizes: FastHashMap::default(),
             }),
             game_id: AtomicU64::new(u64::MAX),
             job: AtomicU32::new(u32::MAX),
@@ -476,6 +480,7 @@ impl Library {
             in_combat: AtomicBool::new(false),
             has_weapon: AtomicBool::new(false),
             moving: AtomicBool::new(false),
+            has_party: AtomicBool::new(false),
             aspd_bits: AtomicU64::new(f64::NAN.to_bits()),
             stamina_bits: AtomicU64::new(f64::NAN.to_bits()),
             clock,
@@ -498,6 +503,12 @@ impl Library {
                 state.groups.clear();
                 state.action_positions.clear();
                 state.spawn_positions.clear();
+                if state.entities.capacity() > 128 {
+                    state.entities.shrink_to(128);
+                    state.legacy.shrink_to(128);
+                    state.action_positions.shrink_to(128);
+                    state.spawn_positions.shrink_to(128);
+                }
                 toolbox_core::RawHookOutcome::Pass
             },
         )?;
@@ -545,7 +556,7 @@ impl Library {
                 version,
                 options(-1000.0),
                 move |dispatch, view, _, _| {
-                    if let Some(r) = view.flat() {
+                    if let Some(r) = view.flat_header() {
                         if let Some(f) = skip_me_field {
                             if r.read_u64(f).is_some_and(|gid| state.is_me(gid)) {
                                 return None;
@@ -555,6 +566,9 @@ impl Library {
                             if !r.read_bool(f).unwrap_or(false) {
                                 return None;
                             }
+                        }
+                        if direct_fields && state.entity_event_flat(name, r) {
+                            return None;
                         }
                     }
                     let definition = skill_step
@@ -636,7 +650,7 @@ impl Library {
                     version,
                     options(-1001.0),
                     move |dispatch, view, _, _| {
-                        if let (Some(f), Some(r)) = (me_field, view.flat()) {
+                        if let (Some(f), Some(r)) = (me_field, view.flat_header()) {
                             if !r.read_u64(f).is_some_and(|gid| state.is_me(gid)) {
                                 return None;
                             }
@@ -680,7 +694,7 @@ impl Library {
                 version,
                 options(-1001.0),
                 move |dispatch, view, _, _| {
-                    let moving = if let (Some(tf), Some(r)) = (type_f, view.flat()) {
+                    let moving = if let (Some(tf), Some(r)) = (type_f, view.flat_header()) {
                         r.read_u64(tf) != Some(7)
                     } else if let Ok(fields) = view.parsed(dispatch) {
                         fields.get("type").and_then(FieldValue::as_u64) != Some(7)
@@ -745,13 +759,32 @@ impl Library {
             let state = library.clone();
             if name == "S_USER_STATUS" {
                 let version = library.packet.get(name, None)?;
-                runtime.hook_parsed_readonly(
+                let layout = dispatch.flat_layout(name, Some(version))?;
+                let gid_f = layout.as_ref().and_then(|l| l.field("gameId"));
+                let status_f = layout.as_ref().and_then(|l| l.field("status"));
+                runtime.hook_lazy_readonly(
                     owner,
                     dispatch,
                     name,
                     version,
                     HookOptions::default(),
-                    move |dispatch, fields, _, _| {
+                    move |dispatch, view, _, _| {
+                        if let (Some(gf), Some(r)) = (gid_f, view.flat_header()) {
+                            if !r.read_u64(gf).is_some_and(|gid| state.is_me(gid)) {
+                                return None;
+                            }
+                            if let Some(status) = status_f.and_then(|sf| r.read_u64(sf)) {
+                                let combat = status == 1;
+                                let mut guard = state.state.lock().unwrap();
+                                guard.player["onPegasus"] = json!(status == 3);
+                                guard.player["inCombat"] = json!(combat);
+                                state.in_combat.store(combat, Ordering::Release);
+                                return None;
+                            }
+                        }
+                        let Ok(fields) = view.parsed(dispatch) else {
+                            return None;
+                        };
                         if !fields
                             .get("gameId")
                             .and_then(FieldValue::as_u64)
@@ -766,13 +799,52 @@ impl Library {
                 )?;
             } else if name == "S_SPAWN_USER" {
                 let version = library.packet.get(name, None)?;
-                runtime.hook_parsed_readonly(
+                let layout = dispatch.flat_layout(name, Some(version))?;
+                let gid_f = layout.as_ref().and_then(|l| l.field("gameId"));
+                let sid_f = layout.as_ref().and_then(|l| l.field("serverId"));
+                let pid_f = layout.as_ref().and_then(|l| l.field("playerId"));
+                runtime.hook_lazy_readonly(
                     owner,
                     dispatch,
                     name,
                     version,
                     HookOptions::default(),
-                    move |dispatch, fields, _, _| {
+                    move |dispatch, view, _, _| {
+                        if !state.has_party.load(Ordering::Acquire) {
+                            return None;
+                        }
+                        if let (Some(gf), Some(r)) = (gid_f, view.flat_header()) {
+                            if let Some(who) = r.read_u64(gf) {
+                                let guard = state.state.lock().unwrap();
+                                if guard.unset.is_empty() {
+                                    if !guard.party.contains_key(&who) {
+                                        return None;
+                                    }
+                                    drop(guard);
+                                    let mut guard = state.state.lock().unwrap();
+                                    let zone = guard.player["zone"].clone();
+                                    if let Some(member) = guard.party.get_mut(&who) {
+                                        member["zone"] = zone;
+                                        member["alive"] = json!(true);
+                                    }
+                                    return None;
+                                } else if let (Some(sid), Some(pid)) = (
+                                    sid_f.and_then(|f| r.read_u64(f)),
+                                    pid_f.and_then(|f| r.read_u64(f)),
+                                ) {
+                                    let matches_unset = guard.unset.iter().any(|member| {
+                                        member["serverId"].as_u64() == Some(sid)
+                                            && member["playerId"].as_u64() == Some(pid)
+                                    });
+                                    if !matches_unset {
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                        let Ok(fields) = view.parsed(dispatch) else {
+                            return None;
+                        };
                         if state.in_party(fields) {
                             let shared = crate::game_model::shared_packet(dispatch, version, fields);
                             state.player_event(name, &shared);
@@ -794,13 +866,26 @@ impl Library {
         {
             let state = library.clone();
             if let Ok(version) = library.packet.get("S_USER_LEVELUP", None) {
-                let _ = runtime.hook_parsed_readonly(
+                let gid_f = dispatch
+                    .flat_layout("S_USER_LEVELUP", Some(version))
+                    .ok()
+                    .flatten()
+                    .and_then(|l| l.field("gameId"));
+                let _ = runtime.hook_lazy_readonly(
                     owner,
                     dispatch,
                     "S_USER_LEVELUP",
                     version,
                     HookOptions::default(),
-                    move |dispatch, fields, _, _| {
+                    move |dispatch, view, _, _| {
+                        if let (Some(gf), Some(r)) = (gid_f, view.flat_header()) {
+                            if !r.read_u64(gf).is_some_and(|gid| state.is_me(gid)) {
+                                return None;
+                            }
+                        }
+                        let Ok(fields) = view.parsed(dispatch) else {
+                            return None;
+                        };
                         if !fields
                             .get("gameId")
                             .and_then(FieldValue::as_u64)
@@ -827,6 +912,7 @@ impl Library {
                     "S_LEAVE_PARTY" => {
                         state.party.clear();
                         state.unset.clear();
+                        lib.has_party.store(false, Ordering::Release);
                     }
                     "S_SPAWN_ME" => {
                         state.player["alive"] = json!(true);
@@ -870,7 +956,7 @@ impl Library {
                 version,
                 options(if is_server { 10000.0 } else { -10000.0 }),
                 move |dispatch, view, _, _| {
-                    if let Some(r) = view.flat() {
+                    if let Some(r) = view.flat_header() {
                         if is_server {
                             let Some(gf) = gid_f else { return None };
                             if !r.read_u64(gf).is_some_and(|gid| state.is_me(gid)) {
@@ -963,7 +1049,8 @@ impl Library {
                     version,
                     options(1000.0),
                     move |dispatch, view, _, _| {
-                        if let (Some(tf), Some(idf), Some(r)) = (target_f, id_f, view.flat()) {
+                        if let (Some(tf), Some(idf), Some(r)) = (target_f, id_f, view.flat_header())
+                        {
                             if !r.read_u64(tf).is_some_and(|gid| state.is_me(gid)) {
                                 return None;
                             }
@@ -1200,6 +1287,126 @@ impl Library {
             _ => {
                 state.effects["abnormals"][key] = json!(name != "S_ABNORMALITY_END");
             }
+        }
+    }
+    fn entity_event_flat(&self, name: &str, r: FlatHeaderReader<'_>) -> bool {
+        let key = if matches!(name, "S_CREATURE_CHANGE_HP" | "S_CHANGE_RELATION") {
+            "target"
+        } else {
+            "gameId"
+        };
+        let Some(game_id) = r.u64(key) else {
+            return false;
+        };
+        let now = (self.clock)();
+        let mut state = self.state.lock().unwrap();
+        match name {
+            "S_DESPAWN_NPC" | "S_DESPAWN_USER" => {
+                state.spawn_positions.remove(&game_id);
+                state.action_positions.remove(&game_id);
+                state.entities.shift_remove(&game_id);
+                state.legacy.shift_remove(&game_id);
+                for ids in state.groups.values_mut() {
+                    ids.shift_remove(&game_id);
+                }
+                true
+            }
+            "S_NPC_LOCATION" | "S_USER_LOCATION" => {
+                state.spawn_positions.remove(&game_id);
+                state.action_positions.remove(&game_id);
+                let (loc, has_loc) = match r.vec3("loc") {
+                    Some(v) => (Position { x: v.x, y: v.y, z: v.z }, true),
+                    None => (Position { x: f64::NAN, y: f64::NAN, z: f64::NAN }, false),
+                };
+                let (dest, has_dest) = match r.vec3("dest") {
+                    Some(v) => (Position { x: v.x, y: v.y, z: v.z }, true),
+                    None => (Position { x: f64::NAN, y: f64::NAN, z: f64::NAN }, false),
+                };
+                let w = r.f64("w").unwrap_or(f64::NAN);
+                let speed = r.f64("speed").unwrap_or(f64::NAN);
+                if let Some(entity) = state.entities.get_mut(&game_id) {
+                    entity.action = Some(Action {
+                        loc,
+                        dest,
+                        has_loc,
+                        w,
+                        speed,
+                        turn_time: f64::NAN,
+                        anim_seq: Box::new([]),
+                        time: now,
+                        kind: 4,
+                        start: 0.0,
+                    });
+                }
+                if let Some(entity) = state.legacy.get_mut(&game_id) {
+                    let pos = &mut entity.data["pos"];
+                    if has_dest {
+                        Place { x: dest.x, y: dest.y, z: dest.z, w }.write(pos);
+                    } else {
+                        *pos = Value::Null;
+                    }
+                }
+                true
+            }
+            "S_CREATURE_ROTATE" => {
+                let spawn = state.spawn_positions.contains(&game_id);
+                let action = state.action_positions.contains(&game_id);
+                let w_opt = r.f64("w");
+                let w = w_opt.unwrap_or(f64::NAN);
+                let turn_time = r.f64("time").unwrap_or(f64::NAN);
+                if let Some(entity) = state.entities.get_mut(&game_id) {
+                    let start = entity.direction(now);
+                    entity.loc = entity.location(now);
+                    entity.action = Some(Action {
+                        loc: Position { x: f64::NAN, y: f64::NAN, z: f64::NAN },
+                        dest: Position { x: f64::NAN, y: f64::NAN, z: f64::NAN },
+                        has_loc: false,
+                        w,
+                        speed: f64::NAN,
+                        turn_time,
+                        anim_seq: Box::new([]),
+                        time: now,
+                        kind: 5,
+                        start,
+                    });
+                }
+                if let Some(entity) = state.legacy.get_mut(&game_id) {
+                    let data = if action { entity.full() } else { &mut entity.data };
+                    let w_val = w_opt.map(|v| json!(v)).unwrap_or(Value::Null);
+                    data["pos"]["w"] = w_val.clone();
+                    if spawn {
+                        data["loc"]["w"] = w_val.clone();
+                    }
+                    if action {
+                        data["action"]["loc"]["w"] = w_val;
+                    }
+                }
+                true
+            }
+            "S_CREATURE_CHANGE_HP" => {
+                if let Some(Legacy { data, .. }) = state.legacy.get_mut(&game_id) {
+                    if let Some(v) = r.i64("curHp") {
+                        data["curHp"] = json!(v);
+                    }
+                    if let Some(v) = r.i64("maxHp") {
+                        data["maxHp"] = json!(v);
+                    }
+                }
+                true
+            }
+            "S_CHANGE_RELATION" => {
+                if state.entities.contains_key(&game_id) || state.legacy.contains_key(&game_id) {
+                    let rel = r.i64("relation").map(|v| json!(v)).unwrap_or(Value::Null);
+                    if let Some(entity) = state.entities.get_mut(&game_id) {
+                        entity.data["relation"] = rel.clone();
+                    }
+                    if let Some(Legacy { data, .. }) = state.legacy.get_mut(&game_id) {
+                        data["relation"] = rel;
+                    }
+                }
+                true
+            }
+            _ => false,
         }
     }
     fn entity_event_fields(&self, name: &str, fields: &BTreeMap<Name, FieldValue>) {
@@ -1690,6 +1897,10 @@ impl Library {
                         }
                     }
                 }
+                self.has_party.store(
+                    !state.party.is_empty() || !state.unset.is_empty(),
+                    Ordering::Release,
+                );
             }
             // The source reverses Map.forEach's arguments for these two methods;
             // they leave party entries unchanged. Spawn/life updates still apply.
@@ -1922,6 +2133,10 @@ impl Library {
         if let Some(arr) = value["unset"].as_array() {
             state.unset = arr.clone();
         }
+        self.has_party.store(
+            !state.party.is_empty() || !state.unset.is_empty(),
+            Ordering::Release,
+        );
         if let Some(map) = value["buffer"].as_object() {
             state.buffer = map
                 .iter()

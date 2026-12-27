@@ -64,6 +64,10 @@ pub struct Hub {
     /// Counts tooltips, menus and lists that must stay above; meanwhile nothing else is raised.
     pub(crate) keep_order: usize,
     pub(crate) tooltip: crate::tooltip::State,
+    last_cursor: Option<(i32, i32)>,
+    mouse_dirty: bool,
+    last_foreground: Option<bool>,
+    click_through: BTreeMap<WindowId, bool>,
 }
 impl Global for Hub {}
 
@@ -120,18 +124,32 @@ pub fn start(link: Link, cx: &mut App) {
 }
 pub(crate) fn install(link: Link, fixture: bool, cx: &mut App) {
     cx.set_global(Hub { link, windows: BTreeMap::new(), resting: false, fixture, settings_page: None, screen: Rect { x: 0, y: 0, w: 1920, h: 1080 }, keep_order: 0,
-        tooltip: Default::default() });
+        tooltip: Default::default(), last_cursor: None, mouse_dirty: true, last_foreground: None, click_through: BTreeMap::new() });
 }
 /// Twice a second: which window is in front, where is the game, is every window still on top.
 fn look_around(game: u32, cx: &mut App) {
     let front = native::foreground_pid();
     let foreground = game != 0 && (front == game || front == native::own_pid());
     let screen = native::game_screen(game);
-    let moved = std::mem::replace(&mut cx.global_mut::<Hub>().screen, screen) != screen;
-    let raise = with(cx, |t| {
-        visibility::set_foreground(t, foreground);
-        visibility::visible(t)
-    });
+    let (moved, fg_changed) = {
+        let hub = cx.global_mut::<Hub>();
+        let moved = std::mem::replace(&mut hub.screen, screen) != screen;
+        let fg_changed = std::mem::replace(&mut hub.last_foreground, Some(foreground)) != Some(foreground);
+        if moved {
+            hub.mouse_dirty = true;
+        }
+        (moved, fg_changed)
+    };
+    let (raise, need_pump) = {
+        let tcc = shared(cx);
+        let mut t = lock(&tcc);
+        if fg_changed {
+            t.now = t.now.max(clock());
+            visibility::set_foreground(&mut t, foreground);
+        }
+        (visibility::visible(&t), fg_changed || t.is_dirty())
+    };
+    if need_pump { cx.defer(pump); }
     if moved { command_all(cx, || Command::Reload); }
     let hub = cx.global::<Hub>();
     if raise && hub.keep_order == 0 { for (id, entry) in &hub.windows { if windows::is_widget(*id) && entry.native.is_visible() { entry.native.raise(true); } } }
@@ -139,13 +157,35 @@ fn look_around(game: u32, cx: &mut App) {
 /// The gaps between a window's parts belong to the game.
 fn follow_mouse(cx: &mut App) {
     let (x, y) = native::cursor();
-    let watched: Vec<_> = cx.global::<Hub>().windows.values().filter_map(|w| Some((w.native, w.mouse.clone()?))).collect();
-    if watched.is_empty() { return; }
+    let watched: Vec<_> = {
+        let hub = cx.global_mut::<Hub>();
+        if !hub.windows.values().any(|w| w.mouse.is_some()) {
+            hub.last_cursor = Some((x, y));
+            hub.mouse_dirty = false;
+            return;
+        }
+        if !hub.mouse_dirty && hub.last_cursor == Some((x, y)) {
+            return;
+        }
+        hub.last_cursor = Some((x, y));
+        hub.mouse_dirty = false;
+        hub.windows.iter().filter_map(|(&id, w)| Some((id, w.native, w.mouse.clone()?))).collect()
+    };
     let tcc = shared(cx);
-    let t = lock(&tcc);
-    for (window, mouse) in watched {
-        let ours = window.rect().is_some_and(|rect| rect.contains(x, y)) && mouse(x, y, &t);
-        window.style(native::Style { topmost: true, no_focus: true, click_through: !ours });
+    let mut updates = Vec::new();
+    {
+        let t = lock(&tcc);
+        for (id, window, mouse) in watched {
+            let ours = window.rect().is_some_and(|rect| rect.contains(x, y)) && mouse(x, y, &t);
+            updates.push((id, window, !ours));
+        }
+    }
+    let hub = cx.global_mut::<Hub>();
+    for (id, window, click_through) in updates {
+        if hub.click_through.get(&id).copied() != Some(click_through) {
+            hub.click_through.insert(id, click_through);
+            window.style(native::Style { topmost: true, no_focus: true, click_through });
+        }
     }
 }
 fn command_all(cx: &mut App, command: impl Fn() -> Command) {
@@ -167,6 +207,7 @@ pub fn pump(cx: &mut App) {
             (t.take_actions(), t.take_dirty())
         };
         if actions.is_empty() && dirty.as_ref().is_some_and(|d| d.is_empty()) { break; }
+        cx.global_mut::<Hub>().mouse_dirty = true;
         for action in actions { if let Action::Ui(action) = action { ui(action, cx); } }
         match dirty {
             None => { sync_widgets(cx); command_all(cx, || Command::Draw); }
@@ -203,7 +244,12 @@ fn open(id: WindowId, cx: &mut App) {
         let _ = cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
     }
     match windows::open(id, cx) {
-        Ok(Some(entry)) => { cx.global_mut::<Hub>().windows.insert(id, entry); }
+        Ok(Some(entry)) => {
+            let hub = cx.global_mut::<Hub>();
+            hub.windows.insert(id, entry);
+            hub.click_through.remove(&id);
+            hub.mouse_dirty = true;
+        }
         Ok(None) => {}
         Err(error) => with(cx, |t| t.log(format!("Could not open the {id:?} window: {error:#}"))),
     }
@@ -220,11 +266,19 @@ pub fn close_all(cx: &mut App) { command_all(cx, || Command::Close); }
 /// The player can still open the settings or the dashboard.
 pub fn rest(cx: &mut App, resting: bool) {
     cx.global_mut::<Hub>().resting = resting;
-    if resting { close_all(cx); }
+    if resting {
+        close_all(cx);
+        crate::assets::clear_icon_cache();
+    }
     with(cx, |t| t.touch_all());
 }
 /// A window is gone for good.
-pub(crate) fn forget(id: WindowId, cx: &mut App) { cx.global_mut::<Hub>().windows.remove(&id); }
+pub(crate) fn forget(id: WindowId, cx: &mut App) {
+    let hub = cx.global_mut::<Hub>();
+    hub.windows.remove(&id);
+    hub.click_through.remove(&id);
+    hub.mouse_dirty = true;
+}
 
 fn ui(action: UiAction, cx: &mut App) {
     match action {

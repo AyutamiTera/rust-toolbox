@@ -15,7 +15,7 @@ use std::{
     },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
-use toolbox_core::{FieldValue, HookFilter, HookOptions, ParsedHookOutcome, ProxyConnection};
+use toolbox_core::{FieldValue, HookFilter, HookOptions, ProxyConnection};
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 /// Tells the part of Toolbox inside the game how the camera may shake.
 pub type ShakeCamera = Arc<dyn Fn(serde_json::Value) -> Result<()> + Send + Sync>;
@@ -39,7 +39,7 @@ pub struct ClientServices {
 struct CompactOnDrop;
 impl Drop for CompactOnDrop {
     fn drop(&mut self) {
-        crate::compact_heap();
+        crate::reclaim_memory();
     }
 }
 pub struct ModSession {
@@ -53,6 +53,7 @@ pub struct ModSession {
     base: GameConnection,
     chat: Arc<Chat>,
     manager: Arc<Manager>,
+    polls_cache: (u64, Arc<[(crate::runtime::Owner, crate::ports::Poll)]>),
     clock: Millis,
     pub model: Option<Arc<crate::game_model::Model>>,
     // Dropped last so the Windows process heap compacts after all session state is freed.
@@ -249,16 +250,27 @@ impl ModSession {
                     && dispatch.get_compiled_definition(name, Some(version)).is_ok()
                 {
                     let shared = shared.clone();
-                    runtime.hook_parsed(&game, dispatch, name, version, options, move |_, packet, _, _| {
-                        if let Some(job) = packet
-                            .get("templateId")
-                            .and_then(FieldValue::as_u64)
+                    let tpl_f = dispatch
+                        .flat_layout(name, Some(version))
+                        .ok()
+                        .flatten()
+                        .and_then(|l| l.field("templateId"));
+                    runtime.hook_lazy_readonly(&game, dispatch, name, version, options, move |dispatch, view, _, _| {
+                        let tpl = if let (Some(f), Some(hdr)) = (tpl_f, view.flat_header()) {
+                            hdr.read_u64(f)
+                        } else {
+                            view.parsed(dispatch)
+                                .ok()
+                                .and_then(|p| p.get("templateId"))
+                                .and_then(FieldValue::as_u64)
+                        };
+                        if let Some(job) = tpl
                             .and_then(|tpl| tpl.checked_sub(10101))
                             .map(|offset| (offset % 100) as u32)
                         {
                             shared.set_logged_in_job(session_id, job);
                         }
-                        ParsedHookOutcome::Pass
+                        None
                     })?;
                 }
             }
@@ -374,6 +386,7 @@ impl ModSession {
             base,
             chat,
             manager,
+            polls_cache: (0, Arc::from([])),
             clock,
             model,
             _compact_on_drop: CompactOnDrop,
@@ -439,7 +452,8 @@ impl ConnectionHandler for ModSession {
         &mut self.base.proxy
     }
     fn tick(&mut self) -> Result<()> {
-        self.manager.tick(self.base.dispatch_mut());
+        self.manager
+            .tick_cached(self.base.dispatch_mut(), &mut self.polls_cache);
         self.base
             .runtime
             .clone()
@@ -447,7 +461,8 @@ impl ConnectionHandler for ModSession {
         Ok(())
     }
     fn before_packet(&mut self) -> Result<()> {
-        self.manager.tick(self.base.dispatch_mut());
+        self.manager
+            .tick_cached(self.base.dispatch_mut(), &mut self.polls_cache);
         Ok(())
     }
     fn wait_duration(&self) -> std::time::Duration {

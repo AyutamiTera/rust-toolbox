@@ -14,15 +14,15 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::BTreeMap,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
 };
 use toolbox_core::{
-    CompiledDefinition, FieldValue, FlatField, FlatReader, HookFilter, HookOptions, Name, SkillId,
-    Vec3,
+    CompiledDefinition, FastHashMap as HashMap, FastHashSet as HashSet, FieldValue, FlatField,
+    FlatHeaderReader, HookFilter, HookOptions, Name, SkillId, Vec3,
 };
 use toolbox_plugin::{CowHookOutcome as C, Dispatch};
 #[derive(Clone, Copy, Debug)]
@@ -500,7 +500,7 @@ struct Last {
 impl Last {
     fn new() -> Self {
         let blank_slot = || LazySlot::Cached(cached(json!({"_time": 0})));
-        let mut slots = HashMap::new();
+        let mut slots = HashMap::default();
         slots.insert(0, blank_slot());
         Self {
             next_slot: 1,
@@ -515,7 +515,7 @@ impl Last {
             snap: LastSnap::default(),
             skill_list: Arc::new(json!({"skills":{},"passives":{}})),
             passives: Arc::new(json!({})),
-            passives_set: Arc::new(HashSet::new()),
+            passives_set: Arc::new(HashSet::default()),
             frame_cache: None,
             external_handles: false,
         }
@@ -698,9 +698,9 @@ impl Core {
                 action: Arc::new(ActionState::new()),
                 last: Last::new(),
                 cooldowns: BTreeMap::new(),
-                cooldown_fast: HashMap::new(),
+                cooldown_fast: HashMap::default(),
                 server: BTreeMap::new(),
-                server_fast: HashMap::new(),
+                server_fast: HashMap::default(),
                 position: PositionState::new(),
                 timer: None,
                 feared: false,
@@ -749,7 +749,7 @@ impl Core {
                     options(order, fake),
                     move |dispatch, view, _, _| {
                         if name == "S_EACH_SKILL_RESULT" {
-                            if let Some(r) = view.flat() {
+                            if let Some(r) = view.flat_header() {
                                 let enabled = f_react_enable
                                     .and_then(|f| r.read_bool(f))
                                     .unwrap_or(false);
@@ -796,6 +796,14 @@ impl Core {
                                     .record_error(format!("PR action {name}: {error:#}"));
                             }
                             return None;
+                        }
+                        if let Some(h) = view.flat_header() {
+                            if !f_game_id
+                                .and_then(|f| h.read_u64(f))
+                                .is_some_and(|id| core.library.is_me(id))
+                            {
+                                return None;
+                            }
                         }
                         if let (Some(r), Some(def)) = (view.flat(), wire_def.clone()) {
                             if !f_game_id
@@ -903,7 +911,7 @@ impl Core {
                 version,
                 options(95.0, None),
                 move |dispatch, view, fake, _| {
-                    if let Some(r) = view.flat() {
+                    if let Some(r) = view.flat_header() {
                         if name == "S_CREST_MESSAGE" {
                             if f_type.and_then(|f| r.read_u64(f)) != Some(6) {
                                 return None;
@@ -979,6 +987,16 @@ impl Core {
                 options(order, None),
                 move |dispatch, view, _, _| {
                     if name != "S_SKILL_LIST" {
+                        if check_me {
+                            if let Some(h) = view.flat_header() {
+                                if !f_game_id
+                                    .and_then(|f| h.read_u64(f))
+                                    .is_some_and(|id| core.library.is_me(id))
+                                {
+                                    return None;
+                                }
+                            }
+                        }
                         if let (Some(r), Some(def)) = (view.flat(), wire_def.clone()) {
                             if check_me
                                 && !f_game_id
@@ -1155,7 +1173,7 @@ impl Core {
             );
             if name == "S_REQUEST_REACTION_POS_TICK" {
                 runtime.hook_lazy_cow(owner, dispatch, name, version, hook_opts, move |dispatch, view, _, _| {
-                    if let Some(r) = view.flat() {
+                    if let Some(r) = view.flat_header() {
                         let tick = f_tick.and_then(|f| r.read_u64(f)).unwrap_or(0);
                         match core.position_apply(name, None, None, false, tick) {
                             PositionOutcome::Pass => return C::Pass,
@@ -1203,7 +1221,7 @@ impl Core {
                 })?;
             } else {
                 runtime.hook_lazy_readonly(owner, dispatch, name, version, hook_opts, move |dispatch, view, _, _| {
-                    if let Some(r) = view.flat() {
+                    if let Some(r) = view.flat_header() {
                         if check_me
                             && !f_game_id
                                 .and_then(|f| r.read_u64(f))
@@ -1642,7 +1660,7 @@ impl Core {
     }
     fn last_skill_list(&self, event: &Value) {
         let mut data = json!({"skills":{},"passives":{}});
-        let mut passives_set = HashSet::new();
+        let mut passives_set = HashSet::default();
         for item in event["skills"].as_array().into_iter().flatten() {
             let skill_id = skill(&item["id"]);
             if !crate::settings::truthy(&item["active"]) {
@@ -2001,7 +2019,7 @@ impl Core {
     pub fn import_reload_state(&self, value: &Value) {
         let decode_cooldowns = |src: &Value| -> (BTreeMap<u32, Cached>, HashMap<u32, CooldownFast>) {
             let mut cached_map = BTreeMap::new();
-            let mut fast_map = HashMap::new();
+            let mut fast_map = HashMap::default();
             let Some(obj) = src.as_object() else {
                 return (cached_map, fast_map);
             };
@@ -2078,7 +2096,7 @@ impl Core {
                 } else {
                     json!({})
                 };
-                let mut passives_set = HashSet::new();
+                let mut passives_set = HashSet::default();
                 if let Some(map) = passives.as_object() {
                     for (k, v) in map {
                         if crate::settings::truthy(v) {
@@ -2326,7 +2344,7 @@ impl Core {
     /// caches. Apply the out-of-combat item adjustment once per object.
     pub fn decrease_cooldowns(&self, amount: f64) {
         let mut state = self.state.lock().unwrap();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::default();
         for data in state.cooldowns.values().chain(state.server.values()) {
             if seen.insert(Arc::as_ptr(data) as usize) {
                 let mut data = data.lock().unwrap();
@@ -2504,7 +2522,7 @@ impl Core {
         json!({"action":state.action.to_value(),"last":{"packet":packets,"latest":state.last.slots[&state.last.latest].snapshot_value(),"skill":skills,"instantMove":state.last.instant.snapshot_value(),"cPlayerLocation":state.last.location.snapshot_value(),"defendSuccess":state.last.block.snapshot_value(),"skillList":*state.last.skill_list},"cooldown":{"skills":map(&state.cooldowns),"server":map(&state.server)},"position":state.position.to_snapshot_value(),"crowdControl":{"feared":state.feared}})
     }
 }
-fn flat_has_skill(reader: FlatReader<'_>, field: FlatField) -> bool {
+fn flat_has_skill(reader: FlatHeaderReader<'_>, field: FlatField) -> bool {
     if let Some(s) = reader.read_skill(field) {
         return s.id != 0 || s.kind != 0 || s.npc;
     }

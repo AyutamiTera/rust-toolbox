@@ -18,9 +18,19 @@ pub fn fonts() -> Vec<Cow<'static, [u8]>> { FILES.iter().filter(|(name, _)| name
 static ICONS: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// Where the game's icons are: `<folder>/icon_skills/name_tex.png`.
 pub fn set_icon_folder(folder: Option<PathBuf>) { *ICONS.write().unwrap() = folder; }
+static KNOWN: OnceLock<RwLock<HashMap<String, PathBuf>>> = OnceLock::new();
+
+/// Drops cached icon path lookups when TCC goes idle.
+pub fn clear_icon_cache() {
+    if let Some(known) = KNOWN.get() {
+        let mut map = known.write().unwrap();
+        map.clear();
+        map.shrink_to_fit();
+    }
+}
+
 /// The file of a game icon such as `icon_skills.rapidfire_tex`; `None` when it isn't there.
 pub fn icon_file(icon: &str) -> Option<PathBuf> {
-    static KNOWN: OnceLock<RwLock<HashMap<String, PathBuf>>> = OnceLock::new();
     if icon.is_empty() { return None; }
     let known = KNOWN.get_or_init(Default::default);
     if let Some(found) = known.read().unwrap().get(icon) { return Some(found.clone()); }

@@ -10,13 +10,13 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
 };
-use toolbox_core::{FieldValue, HookFilter, HookOptions};
+use toolbox_core::{FastHashMap as HashMap, FastHashSet as HashSet, FieldValue, HookFilter, HookOptions};
 use toolbox_plugin::Dispatch;
 #[derive(Clone, Copy, Debug)]
 pub struct AppliedEffects {
@@ -342,7 +342,7 @@ impl DerivedEffects {
         EMPTY
             .get_or_init(|| {
                 Arc::new(Self {
-                    active_redirects: HashMap::new(),
+                    active_redirects: HashMap::default(),
                     type_334_values: Box::new([]),
                     cat_239_method_3: Box::new([]),
                     cc_normal: Ok(0),
@@ -476,7 +476,7 @@ impl Effects {
             active_count: AtomicUsize::new(0),
             has_disabled_categories: AtomicBool::new(false),
             wind_walk: WindWalk::default(),
-            categories_map: Mutex::new(HashMap::new()),
+            categories_map: Mutex::new(HashMap::default()),
             version: AtomicU64::new(0),
             passives_shared: OnceLock::new(),
             passives_set: OnceLock::new(),
@@ -485,8 +485,8 @@ impl Effects {
             item_passivities: OnceLock::new(),
             tables: OnceLock::new(),
             cache_key: OnceLock::new(),
-            applied_cache: Mutex::new(((u64::MAX, u64::MAX, u64::MAX), HashMap::new())),
-            applied_typed_cache: Mutex::new(((u64::MAX, u64::MAX, u64::MAX), HashMap::new())),
+            applied_cache: Mutex::new(((u64::MAX, u64::MAX, u64::MAX), HashMap::default())),
+            applied_typed_cache: Mutex::new(((u64::MAX, u64::MAX, u64::MAX), HashMap::default())),
             active_effects_cache: Mutex::new(((u64::MAX, u64::MAX), Arc::new(Vec::new()))),
             derived_cache: Mutex::new(((u64::MAX, u64::MAX), DerivedEffects::empty_arc())),
             library,
@@ -555,7 +555,7 @@ impl Effects {
                         once: false,
                     },
                     move |dispatch, view, fake, _| {
-                        if let (Some(tf), Some(idf), Some(r)) = (target_f, id_f, view.flat()) {
+                        if let (Some(tf), Some(idf), Some(r)) = (target_f, id_f, view.flat_header()) {
                             if !r.read_u64(tf).is_some_and(|gid| state.library.is_me(gid)) {
                                 return None;
                             }
@@ -736,7 +736,7 @@ impl Effects {
             return;
         }
         let player = self.library.player_shared();
-        let mut next = HashMap::new();
+        let mut next = HashMap::default();
         if let Some(crystals_fn) = self.crystal_passivities.get() {
             for crystal in player["inven"]["crystals"].as_array().into_iter().flatten() {
                 if let Some(cid) = crystal.as_u64().map(|v| v as u32) {
@@ -1231,7 +1231,7 @@ impl Effects {
         }
         let active_effects = self.active_effects_shared();
         let typed = self.typed.lock().unwrap();
-        let mut active_redirects = HashMap::with_capacity(typed.abnormality.len());
+        let mut active_redirects = HashMap::with_capacity_and_hasher(typed.abnormality.len(), Default::default());
         for (&aid, entry) in &typed.abnormality {
             active_redirects.insert(aid, (entry.id, entry.time));
         }
@@ -1673,7 +1673,7 @@ impl Effects {
                                 if let Some(getter) = self.passives_set.get() {
                                     getter()
                                 } else {
-                                    Arc::new(HashSet::new())
+                                    Arc::new(HashSet::default())
                                 }
                             });
                             if passives.contains(key.as_ref()) {
@@ -1758,10 +1758,10 @@ impl Effects {
                     if let Some(getter) = self.passives_set.get() {
                         getter()
                     } else {
-                        Arc::new(HashSet::new())
+                        Arc::new(HashSet::default())
                     }
                 });
-                let mut merged: HashMap<&str, bool> = HashMap::new();
+                let mut merged: HashMap<&str, bool> = HashMap::default();
                 for (k, &v) in &state.buffs {
                     merged.insert(k.as_ref(), v);
                 }
@@ -1915,7 +1915,7 @@ impl Effects {
         let mut result = json!({"abnormSpeed":1.,"passiveSpeed":1.,"chargeSpeed":0.,"lockon":0.,"block":false,"stamina":0.,"attackSpeed":1.,"reset":false,"dist":1.,"noct":1.,"transform":0,"effectScale":1.});
         let info = self.shared();
         let mut passives_loaded: Option<Arc<Value>> = None;
-        let mut accounted = std::collections::HashSet::new();
+        let mut accounted = HashSet::default();
         for (source, definitions) in ordered(&definitions) {
             for (effect_id, modifiers) in ordered(&definitions) {
                 if source == "abnormal" {

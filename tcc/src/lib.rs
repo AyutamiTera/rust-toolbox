@@ -46,7 +46,28 @@ pub use settings::{HotKey, Settings};
 pub use skill::{Cooldown, Skill, SkillWithEffect};
 
 pub use db::Db;
-use std::{collections::{BTreeSet, HashMap, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard}};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+};
+use toolbox_core::FastHashMap;
+
+fn packet_routes(name: &str) -> &'static [&'static Module] {
+    static ROUTES: OnceLock<FastHashMap<&'static str, Box<[&'static Module]>>> = OnceLock::new();
+    let routes = ROUTES.get_or_init(|| {
+        let mut map: FastHashMap<&'static str, Vec<&'static Module>> = FastHashMap::default();
+        for module in MODULES {
+            for packet in module.packets {
+                map.entry(packet).or_default().push(module);
+            }
+        }
+        map.into_iter()
+            .map(|(k, v)| (k, v.into_boxed_slice()))
+            .collect()
+    });
+    routes.get(name).map_or(&[], |slice| slice.as_ref())
+}
 
 /// Something that happened inside TCC that more than one part reacts to.
 #[derive(Clone, Debug, PartialEq)]
@@ -155,7 +176,6 @@ pub struct Tcc {
     dirty: BTreeSet<WindowId>,
     dirty_all: bool,
     next_id: u64,
-    routes: HashMap<&'static str, Vec<&'static Module>>,
 }
 impl Tcc {
     /// Start with the settings saved in `folder`. The names and texts come later, with [`Tcc::set_db`].
@@ -172,8 +192,6 @@ impl Tcc {
         this
     }
     pub fn with(settings: Settings, db: Arc<Db>, folder: PathBuf, now: i64) -> Self {
-        let mut routes: HashMap<&'static str, Vec<&'static Module>> = HashMap::new();
-        for module in MODULES { for packet in module.packets { routes.entry(packet).or_default().push(module); } }
         Self {
             now, settings, db, folder,
             game: Default::default(), daily: Default::default(), visibility: Default::default(), class: Default::default(),
@@ -182,7 +200,7 @@ impl Tcc {
             lfg: Default::default(), player_menu: Default::default(), chat: Default::default(), dashboard: Default::default(),
             notifications: Default::default(), perf: Default::default(), floating: Default::default(), interop: Default::default(),
             questions: VecDeque::new(), settings_changed_at: None, actions: vec![], events: VecDeque::new(), dirty: BTreeSet::new(),
-            dirty_all: true, next_id: 1, routes,
+            dirty_all: true, next_id: 1,
         }
     }
 
@@ -190,7 +208,7 @@ impl Tcc {
     /// Handle one packet and everything that follows from it.
     pub fn packet(&mut self, packet: &Packet) {
         self.now = self.now.max(packet.time);
-        for module in self.routes.get(packet.name).cloned().unwrap_or_default() { (module.on_packet)(self, packet); }
+        for &module in packet_routes(packet.name) { (module.on_packet)(self, packet); }
         self.settle();
     }
     /// Let time pass. Call about ten times a second.

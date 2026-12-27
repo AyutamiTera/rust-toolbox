@@ -42,8 +42,8 @@ fn tables_are_read_and_broken_lines_left_out() {
     let debuff = db.abnormality(6).unwrap();
     assert_eq!((debuff.kind, debuff.is_buff, debuff.infinity), (AbnormalityType::Debuff, false, true));
     assert_eq!(db.abnormality(781066).unwrap().tooltip, "Tip 3");
-    assert_eq!((db.item_name(1), db.item(1).unwrap().icon.as_str(), db.item_max_exp(1, 3), db.item_max_exp(1, 4), db.item(2).unwrap().cooldown), ("Blade", "icon_items.blade", 700, 0, 30));
-    let names: Vec<_> = db.skills_for_class(Class::Archer, true).iter().map(|s| s.name.as_str()).collect();
+    assert_eq!((db.item_name(1), db.item(1).unwrap().icon, db.item_max_exp(1, 3), db.item_max_exp(1, 4), db.item(2).unwrap().cooldown), ("Blade", "icon_items.blade", 700, 0, 30));
+    let names: Vec<_> = db.skills_for_class(Class::Archer, true).iter().map(|s| s.name).collect();
     assert_eq!(names, ["Multi I", "Rest"]);
     assert!(db.monster(7, 26).unwrap().is_boss && db.zone_name(26) == "Harbor" && db.zone_name(27) == "Unknown zone (27)");
     assert_eq!(db.npc_name(1, 26), "Unknown npc (26, 1)");
@@ -51,8 +51,8 @@ fn tables_are_read_and_broken_lines_left_out() {
     assert_eq!((db.section_name(1, 1).as_str(), db.dungeon_region(9001).as_str(), db.continent_name(7005).as_deref()), ("City", "Velika", Some("Velika")));
     let deep = db.dungeon(9001).unwrap();
     assert_eq!((deep.short_name.as_str(), deep.cost, deep.item_level, deep.max_entries(true), deep.reset_mode, deep.icon.as_str()), ("DP", 45, 412, 4, ResetMode::Daily, "deep_picture"));
-    assert_eq!(db.messages["TCC_PARTY_MEMBER_LOGOUT"], SystemMessageData { template: "{UserName} left\nnow".into(), channel: 208 });
-    assert!(db.messages["TCC_DAMAGE_RECEIVED_CRIT"].template.contains("<font color=\"#ffeebe00\"> crit</font>"));
+    assert_eq!(db.messages.get("TCC_PARTY_MEMBER_LOGOUT").unwrap().to_owned_data(), SystemMessageData { template: "{UserName} left\nnow".into(), channel: 208 });
+    assert!(db.messages.get("TCC_DAMAGE_RECEIVED_CRIT").unwrap().template.contains("<font color=\"#ffeebe00\"> crit</font>"));
     assert_eq!((db.achievement_name(10), db.achievement_name(77), db.achievement_name(1)), (Some("Hero"), Some("Hero"), None));
     assert_eq!((db.server_name(13), db.server_name(4), db.servers.len()), ("Yurian".into(), "4".into(), 2));
     assert!(problems.iter().any(|p| p.contains("hotdot-EU-EN.tsv: 1 lines can't be read, the first is line 5")), "{problems:?}");
@@ -94,7 +94,7 @@ fn favourites_are_special_until_taken_back() {
 #[test]
 fn only_missing_and_changed_tables_are_downloaded() {
     let folder = tables();
-    let mut hashes: HashMap<String, String> = needed_tables("EU-EN").into_iter()
+    let mut hashes: std::collections::HashMap<String, String> = needed_tables("EU-EN").into_iter()
         .filter_map(|name| Some((name.clone(), sum_of(&std::fs::read(folder.path().join(&name)).ok()?).to_uppercase()))).collect();
     let text = "1\tHello\n";
     hashes.insert("social/social-EU-EN.tsv".into(), sum_of(text.as_bytes()));
@@ -132,7 +132,7 @@ fn real_tables_load_quickly() {
     let start = std::time::Instant::now();
     let (db, problems) = Db::load(Path::new(&folder), "EU-EN");
     eprintln!("{:?} for {} effects, {} monsters, {} skills, {} regions; {problems:#?}", start.elapsed(), db.abnormalities.len(), db.monsters.len(),
-        db.skills.values().map(BTreeMap::len).sum::<usize>(), db.regions.len());
+        db.skills.total_len(), db.regions.len());
     assert!(db.abnormalities.len() > 5000 && db.monsters.len() > 5000 && db.regions.len() > 1000 && db.skill(10100, Class::Archer).is_some());
     assert!(problems.iter().all(|p| !p.contains("can't be read")), "{problems:#?}");
     assert!(db.is_dungeon(9095));

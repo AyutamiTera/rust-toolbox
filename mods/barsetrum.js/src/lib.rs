@@ -13,7 +13,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    Dispatch, FieldValue, HookOptions,
 };
 
 const ID: &str = "barsetrum.js";
@@ -57,16 +57,30 @@ fn install(
         let enabled = gate.clone();
         let scheduler = runtime.clone();
         let owned = owner.clone();
-        runtime.hook_parsed(
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             name,
             version,
             HookOptions::default(),
-            move |_, event, _, _| {
+            move |dispatch, view, _, _| {
                 if !enabled.load(Ordering::Acquire) {
-                    return ParsedHookOutcome::Pass;
+                    return None;
                 }
+                if let Some(h) = view.flat_header() {
+                    if name == "S_ABNORMALITY_BEGIN" {
+                        if h.u32("id") != Some(401713)
+                            || !h.u64("target").is_some_and(|t| model.me.is(t))
+                        {
+                            return None;
+                        }
+                    } else if h.i32("id") != Some(89067) || h.i32("slot") != Some(7) {
+                        return None;
+                    }
+                }
+                let Ok(event) = view.parsed(dispatch) else {
+                    return None;
+                };
                 let event = toolbox_plugin::game_model::packet(event);
                 let me = model.me.snapshot();
                 let trigger = if name == "C_USE_PREMIUM_SLOT" {
@@ -98,7 +112,7 @@ fn install(
                             Ok(())
                         });
                 }
-                ParsedHookOutcome::Pass
+                None
             },
         )?;
     }

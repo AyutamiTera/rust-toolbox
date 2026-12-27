@@ -443,12 +443,15 @@ pub struct PacketBuffer {
     first_header_byte: Option<u8>,
     partial: Option<(usize, Vec<u8>)>,
     out_queue: std::collections::VecDeque<Vec<u8>>,
+    free_bufs: Vec<Vec<u8>>,
 }
 
 impl PacketBuffer {
     // Reserve ordinary packets up front. Defer a large frame's allocation
     // only while the actual data received is still small.
     const EAGER_BYTES: usize = 4096;
+    const MAX_POOLED_BUFS: usize = 16;
+    const MAX_POOLED_CAP: usize = 8192;
 
     fn partial_capacity(size: usize, received: usize) -> usize {
         if size <= Self::EAGER_BYTES || received >= Self::EAGER_BYTES { size } else { received }
@@ -456,6 +459,30 @@ impl PacketBuffer {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    fn take_buf(&mut self, cap: usize) -> Vec<u8> {
+        if let Some(mut buf) = self.free_bufs.pop() {
+            buf.clear();
+            if buf.capacity() < cap {
+                buf.reserve(cap - buf.capacity());
+            }
+            buf
+        } else {
+            Vec::with_capacity(cap)
+        }
+    }
+
+    /// Returns a processed packet buffer to the small per-direction pool so
+    /// coalesced TCP chunks reuse allocations instead of hitting the heap.
+    #[inline]
+    pub fn recycle(&mut self, mut buf: Vec<u8>) {
+        let cap = buf.capacity();
+        if cap > 0 && cap <= Self::MAX_POOLED_CAP && self.free_bufs.len() < Self::MAX_POOLED_BUFS {
+            buf.clear();
+            self.free_bufs.push(buf);
+        }
     }
 
     pub fn write(&mut self, mut data: &[u8]) -> Result<()> {
@@ -480,7 +507,11 @@ impl PacketBuffer {
                 let size = usize::from(u16::from_le_bytes([low, data[0]]));
                 anyhow::ensure!(size >= 4, "Invalid packet size {size}");
                 let count = data.len().min(size - 1);
-                let mut buf = Vec::with_capacity(Self::partial_capacity(size, count + 1));
+                let mut buf = if count + 1 == size {
+                    self.take_buf(size)
+                } else {
+                    Vec::with_capacity(Self::partial_capacity(size, count + 1))
+                };
                 buf.push(low);
                 buf.extend_from_slice(&data[..count]);
                 self.first_header_byte = None;
@@ -505,7 +536,9 @@ impl PacketBuffer {
                 self.partial = Some((size, buf));
                 break;
             }
-            self.out_queue.push_back(data[..size].to_vec());
+            let mut buf = self.take_buf(size);
+            buf.extend_from_slice(&data[..size]);
+            self.out_queue.push_back(buf);
             data = &data[size..];
         }
         Ok(())

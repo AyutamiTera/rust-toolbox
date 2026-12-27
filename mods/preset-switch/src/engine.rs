@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fmt::Display,
     path::{Path, PathBuf},
     sync::{
@@ -26,6 +26,7 @@ use std::{
         Arc, Mutex, MutexGuard, Weak,
     },
 };
+use toolbox_plugin::FastHashMap as HashMap;
 use stage::Stage;
 use tasks::{Awaited, Reply, Task};
 use text::Language;
@@ -539,7 +540,7 @@ fn talent_hooks(hooks: &mut Hooks) {
 fn polish_hooks(hooks: &mut Hooks) {
     hooks.event("S_RP_SKILL_POLISHING_LIST", 1, |this, event| {
         let mut polish = IndexMap::new();
-        let mut groups = HashMap::new();
+        let mut groups = HashMap::default();
         for option in list(event, "optionEffects") {
             let (id, group) = (field(option, "id"), field(option, "group"));
             groups.insert(id, group);

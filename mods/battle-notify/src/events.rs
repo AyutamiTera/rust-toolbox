@@ -4,10 +4,8 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
+use toolbox_plugin::FastHashMap as HashMap;
 #[derive(Clone, Copy, Debug)]
 pub enum Condition {
     Added,
@@ -175,7 +173,7 @@ impl Event {
             number_times,
             timeout,
             stacks: n(fallback(data, "required_stacks", &Value::from(1))),
-            last: Arc::new(Mutex::new(HashMap::new())),
+            last: Arc::new(Mutex::new(HashMap::default())),
         })
     }
     pub fn targets(&self, state: &mut State) -> Vec<u64> {

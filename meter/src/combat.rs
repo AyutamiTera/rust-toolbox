@@ -1,12 +1,13 @@
 use crate::{
-    aggregate::{self, Selection, Summary},
+    aggregate::{self, PlayerSummary, Selection, Summary, Totals},
     entity::{Entities, Entity, EntityId, Kind, PlayerKey},
     geometry,
     intervals::{self, Timeline},
     TICKS_PER_SECOND,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::{collections::HashMap, sync::Mutex};
+use toolbox_core::{FastHashMap, FastHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DamageKind {
@@ -223,6 +224,82 @@ pub struct ActiveBuff {
     pub stack: i32,
     pub expires: Option<i64>,
 }
+type HitSig = (i64, EntityId, EntityId, i64);
+
+#[inline]
+fn hit_sig(hit: &Hit) -> HitSig {
+    (hit.time, hit.source, hit.target, hit.amount)
+}
+
+#[derive(Default)]
+struct SummaryCache {
+    selection: Selection,
+    epoch: u64,
+    entities_len: usize,
+    first_sig: Option<HitSig>,
+    last_sig: Option<HitSig>,
+    checked_len: usize,
+    range_begin: Option<i64>,
+    range_end: Option<i64>,
+    slice_start: usize,
+    folded_stop: usize,
+    players: Vec<PlayerSummary>,
+    slots: FastHashMap<PlayerKey, usize>,
+}
+
+impl SummaryCache {
+    #[inline]
+    fn fold_hit(&mut self, hit: &Hit, entities: &Entities) {
+        for (key, id, received) in [
+            (hit.source_player(), hit.source, false),
+            (hit.target_player(), hit.target, true),
+        ] {
+            let Some(key) = key else { continue };
+            let slot = match self.slots.get(&key) {
+                Some(&slot) => slot,
+                None => {
+                    let entity = entities.get(id);
+                    let slot = self.players.len();
+                    self.players.push(PlayerSummary {
+                        key,
+                        name: entity.map_or_else(|| "Unknown".into(), |e| e.name.clone()),
+                        class: entity
+                            .and_then(|e| match e.kind {
+                                Kind::Player { class, .. } => Some(class),
+                                _ => None,
+                            })
+                            .unwrap_or(0),
+                        level: entity.map_or(0, |e| e.level),
+                        damage: Totals::default(),
+                        healing: Totals::default(),
+                        mana: Totals::default(),
+                        damage_received: Totals::default(),
+                        deaths: 0,
+                        death_ticks: 0,
+                        aggro_ticks: 0,
+                        endurance_ticks: 0,
+                    });
+                    self.slots.insert(key, slot);
+                    slot
+                }
+            };
+            let player = &mut self.players[slot];
+            if received {
+                if hit.kind() == DamageKind::Damage {
+                    player.damage_received.add(hit);
+                }
+            } else {
+                match hit.kind() {
+                    DamageKind::Damage => player.damage.add(hit),
+                    DamageKind::Heal => player.healing.add(hit),
+                    DamageKind::Mana => player.mana.add(hit),
+                    DamageKind::Counter => {}
+                }
+            }
+        }
+    }
+}
+
 pub struct Meter {
     pub entities: Entities,
     pub options: Options,
@@ -231,17 +308,20 @@ pub struct Meter {
     pub paused: bool,
     pub hits: Vec<Hit>,
     pub rejected: HashMap<&'static str, u64>,
-    reset_pending: HashSet<EntityId>,
+    reset_pending: FastHashSet<EntityId>,
     idle_since: Option<i64>,
-    active: HashMap<(EntityId, u32), ActiveBuff>,
-    pub buffs: HashMap<(EntityId, u32), Timeline>,
-    pub buff_classes: HashMap<(EntityId, u32), u8>,
-    pub deaths: HashMap<EntityId, Timeline>,
-    pub aggro: HashMap<(EntityId, EntityId), Timeline>,
-    last_aggro: HashMap<EntityId, EntityId>,
-    hit_targets: HashSet<EntityId>,
+    active: FastHashMap<(EntityId, u32), ActiveBuff>,
+    active_by_target: FastHashMap<EntityId, Vec<u32>>,
+    pub buffs: FastHashMap<(EntityId, u32), Timeline>,
+    pub buff_classes: FastHashMap<(EntityId, u32), u8>,
+    pub deaths: FastHashMap<EntityId, Timeline>,
+    pub aggro: FastHashMap<(EntityId, EntityId), Timeline>,
+    last_aggro: FastHashMap<EntityId, EntityId>,
+    hit_targets: FastHashSet<EntityId>,
     next_buff_expiry: i64,
     hits_monotonic: bool,
+    cache_epoch: u64,
+    summary_cache: Mutex<Option<SummaryCache>>,
     pub mutation_seq: u64,
     /// Whether the game says the player is in combat. None until it has said so.
     pub in_combat: Option<bool>,
@@ -256,13 +336,17 @@ impl Meter {
         self.hit_targets.contains(&id)
     }
     pub fn active_buffs(&self, target: EntityId) -> impl Iterator<Item = (u32, &ActiveBuff)> {
-        self.active
-            .iter()
-            .filter(move |((actor, _), _)| *actor == target)
-            .map(|((_, id), buff)| (*id, buff))
+        self.active_by_target
+            .get(&target)
+            .into_iter()
+            .flat_map(move |ids| {
+                ids.iter()
+                    .filter_map(move |&id| self.active.get(&(target, id)).map(|buff| (id, buff)))
+            })
     }
     pub fn discard_tracking(&mut self) {
         self.active.clear();
+        self.active_by_target.clear();
         self.buffs.clear();
         self.buff_classes.clear();
         self.deaths.clear();
@@ -280,17 +364,20 @@ impl Meter {
             paused: false,
             hits: Vec::new(),
             rejected: HashMap::new(),
-            reset_pending: HashSet::new(),
+            reset_pending: FastHashSet::default(),
             idle_since: None,
-            active: HashMap::new(),
-            buffs: HashMap::new(),
-            buff_classes: HashMap::new(),
-            deaths: HashMap::new(),
-            aggro: HashMap::new(),
-            last_aggro: HashMap::new(),
-            hit_targets: HashSet::new(),
+            active: FastHashMap::default(),
+            active_by_target: FastHashMap::default(),
+            buffs: FastHashMap::default(),
+            buff_classes: FastHashMap::default(),
+            deaths: FastHashMap::default(),
+            aggro: FastHashMap::default(),
+            last_aggro: FastHashMap::default(),
+            hit_targets: FastHashSet::default(),
             next_buff_expiry: i64::MAX,
             hits_monotonic: true,
+            cache_epoch: 0,
+            summary_cache: Mutex::new(None),
             mutation_seq: 0,
             in_combat: None,
         }
@@ -298,6 +385,9 @@ impl Meter {
     pub fn spawn(&mut self, entity: Entity) {
         if entity.is_boss() && self.current_boss == Some(entity.id) {
             self.reset_pending.insert(entity.id);
+        }
+        if matches!(entity.kind, Kind::Player { .. }) {
+            self.cache_epoch = self.cache_epoch.wrapping_add(1);
         }
         self.entities.insert(entity);
     }
@@ -314,6 +404,8 @@ impl Meter {
         self.hit_targets.clear();
         self.hit_targets.shrink_to(256);
         self.hits_monotonic = true;
+        self.cache_epoch = self.cache_epoch.wrapping_add(1);
+        *self.summary_cache.get_mut().unwrap() = None;
         self.current_boss = None;
         self.idle_since = None;
         self.reset_pending.clear();
@@ -351,6 +443,8 @@ impl Meter {
         if self.current_boss == Some(id) {
             self.current_boss = None;
         }
+        self.cache_epoch = self.cache_epoch.wrapping_add(1);
+        *self.summary_cache.get_mut().unwrap() = None;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
     pub fn idle(&mut self, time: i64) {
@@ -382,7 +476,7 @@ impl Meter {
         if let Some(end) = expires {
             self.next_buff_expiry = self.next_buff_expiry.min(end);
         }
-        self.active.insert(
+        let prev = self.active.insert(
             (target, id),
             ActiveBuff {
                 source,
@@ -390,9 +484,21 @@ impl Meter {
                 expires,
             },
         );
+        if prev.is_none() {
+            self.active_by_target.entry(target).or_default().push(id);
+        }
     }
     pub fn end_buff(&mut self, target: EntityId, id: u32, time: i64) {
-        self.active.remove(&(target, id));
+        if self.active.remove(&(target, id)).is_some() {
+            if let Some(ids) = self.active_by_target.get_mut(&target) {
+                if let Some(pos) = ids.iter().position(|&x| x == id) {
+                    ids.swap_remove(pos);
+                }
+                if ids.is_empty() {
+                    self.active_by_target.remove(&target);
+                }
+            }
+        }
         if let Some(value) = self.buffs.get_mut(&(target, id)) {
             value.end(time);
         }
@@ -404,10 +510,12 @@ impl Meter {
         self.active.get(&(target, id))
     }
     pub fn end_all(&mut self, time: i64) {
-        let active: Vec<_> = self.active.keys().copied().collect();
-        for (actor, id) in active {
-            self.end_buff(actor, id, time);
+        for (actor, id) in self.active.drain().map(|(k, _)| k) {
+            if let Some(value) = self.buffs.get_mut(&(actor, id)) {
+                value.end(time);
+            }
         }
+        self.active_by_target.clear();
         for timeline in self.deaths.values_mut().chain(self.aggro.values_mut()) {
             timeline.end(time);
         }
@@ -433,14 +541,13 @@ impl Meter {
         if let Some(entity) = self.entities.get_mut(id) {
             entity.alive = false;
         }
-        let buffs: Vec<_> = self
-            .active
-            .keys()
-            .filter(|(target, _)| *target == id)
-            .copied()
-            .collect();
-        for (target, buff) in buffs {
-            self.end_buff(target, buff, time);
+        if let Some(buffs) = self.active_by_target.remove(&id) {
+            for buff in buffs {
+                self.active.remove(&(id, buff));
+                if let Some(value) = self.buffs.get_mut(&(id, buff)) {
+                    value.end(time);
+                }
+            }
         }
         if let Some(actor) = self.last_aggro.remove(&id) {
             if let Some(value) = self.aggro.get_mut(&(id, actor)) {
@@ -787,9 +894,132 @@ impl Meter {
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         Ok(())
     }
-    pub fn summary(&self, selection: Selection) -> Summary {
-        let mut value =
-            aggregate::summarize_with_order(&self.hits, &self.entities, selection, self.hits_monotonic);
+    fn summarize_core(&self, selection: Selection) -> (Summary, Option<(i64, i64)>) {
+        if !self.hits_monotonic || matches!(selection, Selection::Window { .. }) {
+            let summary = aggregate::summarize_with_order(
+                &self.hits,
+                &self.entities,
+                selection,
+                self.hits_monotonic,
+            );
+            return (summary, None);
+        }
+        let mut guard = self.summary_cache.lock().unwrap();
+        let first_sig = self.hits.first().map(hit_sig);
+        let entities_len = self.entities.len();
+        let cache_valid = guard.as_ref().is_some_and(|c| {
+            c.selection == selection
+                && c.epoch == self.cache_epoch
+                && c.entities_len == entities_len
+                && c.checked_len <= self.hits.len()
+                && c.first_sig == first_sig
+                && (c.checked_len == 0
+                    || c.last_sig == self.hits.get(c.checked_len - 1).map(hit_sig))
+        });
+        let cache = if cache_valid {
+            guard.as_mut().unwrap()
+        } else {
+            *guard = Some(SummaryCache {
+                selection,
+                epoch: self.cache_epoch,
+                entities_len,
+                first_sig,
+                last_sig: None,
+                checked_len: 0,
+                range_begin: None,
+                range_end: None,
+                slice_start: 0,
+                folded_stop: 0,
+                players: Vec::new(),
+                slots: FastHashMap::default(),
+            });
+            guard.as_mut().unwrap()
+        };
+        if cache.checked_len < self.hits.len() {
+            match selection {
+                Selection::All => {
+                    for hit in &self.hits[cache.folded_stop..] {
+                        cache.fold_hit(hit, &self.entities);
+                    }
+                    cache.folded_stop = self.hits.len();
+                }
+                Selection::Target(id) => {
+                    for hit in &self.hits[cache.folded_stop..] {
+                        if hit.target == id {
+                            cache.fold_hit(hit, &self.entities);
+                        }
+                    }
+                    cache.folded_stop = self.hits.len();
+                }
+                Selection::TimedTarget(id) => {
+                    for hit in &self.hits[cache.checked_len..] {
+                        if hit.target == id {
+                            if cache.range_begin.is_none() && hit.kind() == DamageKind::Damage {
+                                cache.range_begin = Some(hit.time);
+                                cache.slice_start =
+                                    self.hits.partition_point(|x| x.time < hit.time);
+                                cache.folded_stop = cache.slice_start;
+                            }
+                            cache.range_end = Some(hit.time);
+                        }
+                    }
+                    if let (Some(_), Some(end)) = (cache.range_begin, cache.range_end) {
+                        let target_stop = cache.folded_stop
+                            + self.hits[cache.folded_stop..].partition_point(|x| x.time <= end);
+                        for hit in &self.hits[cache.folded_stop..target_stop] {
+                            cache.fold_hit(hit, &self.entities);
+                        }
+                        cache.folded_stop = target_stop;
+                    }
+                }
+                Selection::Window { .. } => unreachable!(),
+            }
+            cache.checked_len = self.hits.len();
+            cache.first_sig = first_sig;
+            cache.last_sig = self.hits.last().map(hit_sig);
+        }
+        let mut players = cache.players.clone();
+        let mut begin = None::<i64>;
+        let mut end = None::<i64>;
+        let mut total = 0;
+        for player in &players {
+            total += player.damage.amount;
+            if let Some(value) = player.damage.begin {
+                begin = Some(begin.map_or(value, |old| old.min(value)));
+            }
+            if let Some(value) = player.damage.end {
+                end = Some(end.map_or(value, |old| old.max(value)));
+            }
+        }
+        players.sort_by(|a, b| {
+            b.damage
+                .amount
+                .cmp(&a.damage.amount)
+                .then(a.key.cmp(&b.key))
+        });
+        let exact_slice_bounds = match selection {
+            Selection::All | Selection::TimedTarget(_) if cache.folded_stop > cache.slice_start => {
+                Some((
+                    self.hits[cache.slice_start].time,
+                    self.hits[cache.folded_stop - 1].time,
+                ))
+            }
+            _ => None,
+        };
+        (
+            Summary {
+                selection,
+                total_damage: total,
+                begin,
+                end,
+                players,
+                recorded_hits: self.hits.len(),
+            },
+            exact_slice_bounds,
+        )
+    }
+    fn summary_with_bounds(&self, selection: Selection) -> (Summary, Option<(i64, i64)>) {
+        let (mut value, exact_slice_bounds) = self.summarize_core(selection);
         if let Some((begin, end)) = value.begin.zip(value.end) {
             let boss = match selection {
                 Selection::Target(id) | Selection::TimedTarget(id) => Some(id),
@@ -824,27 +1054,27 @@ impl Meter {
                 }
             }
         }
-        value
+        (value, exact_slice_bounds)
+    }
+    pub fn summary(&self, selection: Selection) -> Summary {
+        self.summary_with_bounds(selection).0
     }
     pub fn ui_summary(&self, selection: Selection) -> Summary {
-        let mut summary = self.summary(selection);
+        let (mut summary, exact_slice_bounds) = self.summary_with_bounds(selection);
         let Some((begin, end)) = summary.begin.zip(summary.end) else {
             return summary;
         };
         if summary.players.is_empty() {
             return summary;
         }
-        // For a complete ordered fight, summarize() already counted exactly
-        // this interval's healing, mana and damage received. Only skip the
-        // second scan if there are no out-of-window events at either end.
-        if matches!(selection, Selection::All)
-            && self.hits_monotonic
-            && self.hits.first().is_some_and(|hit| hit.time >= begin)
-            && self.hits.last().is_some_and(|hit| hit.time <= end)
-        {
+        // For an ordered fight whose folded slice matches [begin, end] with no
+        // out-of-window events at either end, summarize() already computed exact
+        // healing, mana and damage received.
+        if exact_slice_bounds.is_some_and(|(first, last)| first >= begin && last <= end) {
             return summary;
         }
-        let mut by_player: HashMap<PlayerKey, usize> = HashMap::with_capacity(summary.players.len());
+        let mut by_player: FastHashMap<PlayerKey, usize> =
+            FastHashMap::with_capacity_and_hasher(summary.players.len(), Default::default());
         for (idx, player) in summary.players.iter_mut().enumerate() {
             player.healing = Default::default();
             player.mana = Default::default();

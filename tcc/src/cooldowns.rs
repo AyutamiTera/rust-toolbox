@@ -53,7 +53,7 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
     match p.name {
         "S_START_COOLTIME_SKILL" => {
             let id = p.skill("skill");
-            let Some(skill) = t.db.skill(id, me).or_else(|| t.db.skill(id, Class::Common)).filter(|s| passes(s, me)).cloned() else { return };
+            let Some(skill) = t.db.skill(id, me).or_else(|| t.db.skill(id, Class::Common)).filter(|s| passes(s, me)).map(|s| s.to_skill()) else { return };
             let ms = match p.u32("cooldown") { ms if ms > 0 && skill.id == MENMA_BROOCH => 180_000, ms => ms };
             route(t, skill, ms, CooldownType::Skill, CooldownMode::Normal);
         }
@@ -61,9 +61,9 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
         "S_START_COOLTIME_ITEM" => if let Some(skill) = item_skill(t, p.u32("item")) {
             route(t, skill, p.u32("cooldown").saturating_mul(1000), CooldownType::Item, CooldownMode::Normal);
         },
-        "S_DECREASE_COOLTIME_SKILL" => if let Some(skill) = t.db.skill(p.skill("skill"), me).filter(|s| passes(s, me)).cloned() { change(t, &skill, p.u32("cooldown")); },
+        "S_DECREASE_COOLTIME_SKILL" => if let Some(skill) = t.db.skill(p.skill("skill"), me).filter(|s| passes(s, me)).map(|s| s.to_skill()) { change(t, &skill, p.u32("cooldown")); },
         "S_CREST_MESSAGE" => if p.u32("type") == 6 {
-            if let Some(skill) = t.db.skill(p.u32("skill"), me).filter(|s| passes(s, me)).cloned() { reset_skill(t, &skill); }
+            if let Some(skill) = t.db.skill(p.u32("skill"), me).filter(|s| passes(s, me)).map(|s| s.to_skill()) { reset_skill(t, &skill); }
         },
         "S_ABNORMALITY_BEGIN" => if t.game.is_me(p.u64("source")) || t.game.is_me(p.u64("target")) { check_passivity(t, p.u32("id"), p.u32("duration")); },
         "S_ABNORMALITY_REFRESH" => if t.game.is_me(p.u64("target")) { check_passivity(t, p.u32("id"), p.u32("duration")); },
@@ -72,19 +72,19 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
     }
 }
 /// `Pass`: mounts, event items and skills marked as off are never shown.
-fn passes(skill: &Skill, me: Class) -> bool {
-    !matches!(skill.detail.as_str(), "off" | "mount" | "eventseed") && !(skill.id == 245_109 && me == Class::Valkyrie) && skill.class != Class::None
+fn passes(skill: &crate::db::SkillRef<'_>, me: Class) -> bool {
+    !matches!(skill.detail, "off" | "mount" | "eventseed") && !(skill.id == 245_109 && me == Class::Valkyrie) && skill.class != Class::None
 }
 fn check_passivity(t: &mut Tcc, id: u32, duration: u32) {
     if t.settings.ethical_mode { return; }
     let known = crate::db::passivity_cooldown(id);
     let fixed = |t: &Tcc| t.cooldowns.main.iter().chain(&t.cooldowns.secondary).any(|c| c.kind == CooldownType::Passive && c.skill.id == id);
     if known.is_none() && !fixed(t) { return; }
-    let Some(skill) = t.db.abnormality(id).filter(|a| a.can_show()).map(|a| Skill::new(id, Class::Common, &a.name, "", &a.icon)) else { return };
+    let Some(skill) = t.db.abnormality_ref(id).filter(|a| a.can_show()).map(|a| Skill::new(id, Class::Common, a.name, "", a.icon)) else { return };
     // Without a known cooldown the time of the effect itself has to do.
     route(t, skill, known.map_or(duration, |seconds| seconds * 1000), CooldownType::Passive, CooldownMode::Normal);
 }
-fn item_skill(t: &Tcc, id: u32) -> Option<Skill> { t.db.item(id).map(|item| Skill::new(id, Class::Common, &item.name, "", &item.icon)) }
+fn item_skill(t: &Tcc, id: u32) -> Option<Skill> { t.db.item(id).map(|item| Skill::new(id, Class::Common, item.name, "", item.icon)) }
 fn route(t: &mut Tcc, skill: Skill, ms: u32, kind: CooldownType, mode: CooldownMode) {
     if ms == 0 { return remove(t, &skill); }
     if ms >= FOREVER { return; }
@@ -208,7 +208,7 @@ fn dragged(t: &Tcc, what: &Dragged) -> Option<Cooldown> {
     let (skill, kind) = match what {
         Dragged::Skill(skill) => (skill.clone(), CooldownType::Skill),
         Dragged::Item(id) => (item_skill(t, *id)?, CooldownType::Item),
-        Dragged::Effect(id) => (Skill::from_abnormality(t.db.abnormality(*id)?, Class::None), CooldownType::Passive),
+        Dragged::Effect(id) => (Skill::from_abnormality(&*t.db.abnormality(*id)?, Class::None), CooldownType::Passive),
     };
     Some(Cooldown::of(skill, kind))
 }
@@ -276,11 +276,10 @@ pub fn toggle_config(t: &mut Tcc) { if t.game.logged { t.ui(crate::UiAction::Tog
 /// Every skill the class can put in its rows, one per icon (`SkillsForClass`).
 pub fn skills_for_class(t: &Tcc) -> Vec<Skill> {
     let class = t.game.me.class;
-    let of = |class| t.db.skills.get(&class).into_iter().flat_map(|skills| skills.values());
     let mut icons = HashSet::new();
-    let own = of(class).filter(|s| !ignored(class).iter().any(|name| s.icon.strip_prefix("icon_skills.") == Some(name)) && icons.insert(&s.icon));
-    let mut skills: Vec<Skill> = own.cloned().collect();
-    skills.extend(of(Class::Common).filter(|s| !matches!(s.detail.as_str(), "mount" | "eventseed")).cloned());
+    let own = t.db.skills.for_class(class).filter(|s| !ignored(class).iter().any(|name| s.icon.strip_prefix("icon_skills.") == Some(name)) && icons.insert(s.icon));
+    let mut skills: Vec<Skill> = own.map(|s| s.to_skill()).collect();
+    skills.extend(t.db.skills.for_class(Class::Common).filter(|s| !matches!(s.detail, "mount" | "eventseed")).map(|s| s.to_skill()));
     skills
 }
 
@@ -325,9 +324,9 @@ pub fn load(t: &mut Tcc, class: Class) {
     let find = |entries: Vec<Entry>, t: &Tcc| -> Vec<Cooldown> {
         entries.into_iter().filter_map(|entry| {
             let skill = match entry.kind {
-                CooldownType::Skill => db.skill(entry.id, class).or_else(|| db.skill(entry.id, Class::Common))?.clone(),
+                CooldownType::Skill => db.skill(entry.id, class).or_else(|| db.skill(entry.id, Class::Common))?.to_skill(),
                 CooldownType::Item => item_skill(t, entry.id)?,
-                CooldownType::Passive => db.abnormality(entry.id).map(|a| Skill::new(entry.id, Class::Common, &a.name, "", &a.icon))?,
+                CooldownType::Passive => db.abnormality_ref(entry.id).map(|a| Skill::new(entry.id, Class::Common, a.name, "", a.icon))?,
             };
             Some(Cooldown::of(skill, entry.kind))
         }).collect()
@@ -439,14 +438,14 @@ mod tests {
     fn a_countdown_before_the_cooldown_stays_until_the_skill_is_used() {
         let folder = tempfile::tempdir().unwrap();
         let mut t = warrior(folder.path());
-        let torrent = t.db.skill(55_000, Class::Warrior).unwrap().clone();
+        let torrent = t.db.skill(55_000, Class::Warrior).unwrap().to_skill();
         start_precooldown(&mut t, &torrent, 1000);
         t.tick(t.now + 2000);
         assert_eq!(t.cooldowns.other[0].mode, CooldownMode::Pre);
         skill(&mut t, 55_000, 3000);
         assert_eq!((t.cooldowns.other[0].mode, t.cooldowns.other[0].left_ms(t.now)), (CooldownMode::Normal, 3000));
         // Part 7 of the skill leaves the whole skill alone.
-        let part = t.db.skill(55_007, Class::Warrior).unwrap().clone();
+        let part = t.db.skill(55_007, Class::Warrior).unwrap().to_skill();
         change(&mut t, &part, 100);
         assert_eq!(t.cooldowns.other[0].left_ms(t.now), 3000);
     }

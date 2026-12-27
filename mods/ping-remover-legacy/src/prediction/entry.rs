@@ -197,7 +197,7 @@ impl Entry {
                 if host.kernel.library.job() != job {
                     return Ok(None);
                 }
-                if let Some(r) = view.flat() {
+                if let Some(r) = view.flat_header() {
                     let requested = f_cs_skill
                         .and_then(|f| r.read_skill(f).map(|s| s.id).or_else(|| r.read_u32(f)))
                         .unwrap_or(0);
@@ -295,7 +295,7 @@ impl Entry {
                 if host.kernel.library.job() != job || !state.has_pending.load(Ordering::Acquire) {
                     return Ok(None);
                 }
-                let end_id = if let Some(r) = view.flat() {
+                let end_id = if let Some(r) = view.flat_header() {
                     if !f_ae_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))

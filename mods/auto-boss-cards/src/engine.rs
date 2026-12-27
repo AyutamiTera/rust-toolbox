@@ -1175,7 +1175,7 @@ pub(crate) fn install(
                 version,
                 hooks.clone(),
                 move |d, view, _, _| {
-                    if let Some(r) = view.flat() {
+                    if let Some(r) = view.flat_header() {
                         match name {
                             "S_CREATURE_LIFE" => {
                                 if let (Some(fg), Some(fa)) = (f_game_id, f_alive) {

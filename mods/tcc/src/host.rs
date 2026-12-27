@@ -21,8 +21,33 @@ use toolbox_tcc::{chat, game, Action, Event, GameAction, HttpRequest, Notificati
 /// What may wait at most.
 const QUEUE: usize = 16_384;
 
+/// Inline small-buffer packet payload to avoid a heap allocation for most game packets.
+pub(crate) enum SmallPacket {
+    Inline { len: u8, buf: [u8; 96] },
+    Heap(Box<[u8]>),
+}
+impl SmallPacket {
+    #[inline]
+    fn from_slice(bytes: &[u8]) -> Self {
+        if bytes.len() <= 96 {
+            let mut buf = [0u8; 96];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline { len: bytes.len() as u8, buf }
+        } else {
+            Self::Heap(bytes.into())
+        }
+    }
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Heap(boxed) => boxed,
+        }
+    }
+}
+
 pub(crate) enum Work {
-    Packet { name: &'static str, layout: Arc<CompiledDefinition>, bytes: Box<[u8]>, time: i64 },
+    Packet { name: &'static str, layout: Arc<CompiledDefinition>, bytes: SmallPacket, time: i64 },
     Event(Event),
     /// `tcc notify` and other calls on the state.
     Call(Box<dyn FnOnce(&mut Tcc) + Send>),
@@ -55,9 +80,11 @@ pub struct Host {
     session: AtomicU64,
     game: AtomicU32,
     outgoing: Mutex<Vec<GameAction>>,
+    has_outgoing: AtomicBool,
     network: Mutex<Option<WakeSlot>>,
     /// The connection's way to read the game's own data, and what was asked.
     queries: Mutex<Option<Queries>>,
+    has_queries: AtomicBool,
     web: OnceLock<tokio::sync::mpsc::UnboundedSender<(u64, HttpRequest)>>,
     log: Mutex<Option<Arc<Chat>>>,
     /// The language whose tables were asked for last.
@@ -121,6 +148,7 @@ impl Host {
                 // Without a game there is nobody to tell.
                 if self.game() == 0 { return; }
                 self.outgoing.lock().unwrap().push(action);
+                self.has_outgoing.store(true, Ordering::Release);
                 let wake = self.network.lock().unwrap().as_ref().and_then(|slot| slot.lock().unwrap().clone());
                 if let Some(wake) = wake { wake(); }
             }
@@ -141,14 +169,19 @@ impl Host {
         if let Some(queries) = &mut *self.queries.lock().unwrap() {
             if let Ok(ticket) = queries.broker.request(queries.client, &queries.owner, request, 30_000) {
                 queries.asked.push((id, attribute, ticket));
+                self.has_queries.store(true, Ordering::Release);
                 return;
             }
         }
         self.event(Event::Query { id, value: String::new() });
     }
     fn answers(&self) {
-        let mut queries = self.queries.lock().unwrap();
-        let Some(queries) = &mut *queries else { return };
+        if !self.has_queries.load(Ordering::Acquire) { return; }
+        let mut guard = self.queries.lock().unwrap();
+        let Some(queries) = &mut *guard else {
+            self.has_queries.store(false, Ordering::Release);
+            return;
+        };
         queries.asked.retain(|(id, attribute, ticket)| {
             let Some(answer) = ticket.poll() else { return true };
             let value = answer.ok().map(|row| match &row["attributes"][attribute.as_str()] {
@@ -157,6 +190,9 @@ impl Host {
             self.event(Event::Query { id: *id, value });
             false
         });
+        if queries.asked.is_empty() {
+            self.has_queries.store(false, Ordering::Release);
+        }
     }
     fn settings_changed(&self, t: &Tcc) {
         let (s, now) = (&t.settings, Ordering::Relaxed);
@@ -208,16 +244,26 @@ async fn fetch(client: &reqwest::Client, request: HttpRequest) -> Result<String>
 }
 fn worker(host: &std::sync::Weak<Host>, tcc: &Shared, queue: &mpsc::Receiver<Work>, waiting: &AtomicUsize) {
     let (mut last_tick, mut last_game) = (0, 0);
+    let mut ready = Vec::new();
+    let mut last_language = String::new();
     loop {
         let first = match queue.recv_timeout(Duration::from_millis(100)) {
             Ok(work) => Some(work), Err(mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return,
         };
         let Some(host) = host.upgrade().filter(|host| !host.ended.load(Ordering::Acquire)) else { return };
         // Taken apart before locking: the windows draw from the same state.
-        let ready: Vec<_> = first.into_iter().chain(queue.try_iter().take(255)).inspect(|_| { waiting.fetch_sub(1, Ordering::AcqRel); }).filter_map(read).collect();
+        ready.clear();
+        if let Some(first) = first {
+            for work in std::iter::once(first).chain(queue.try_iter().take(255)) {
+                waiting.fetch_sub(1, Ordering::AcqRel);
+                if let Some(item) = read(work) {
+                    ready.push(item);
+                }
+            }
+        }
         let (actions, changed) = {
             let mut t = tcc.lock();
-            for work in ready {
+            for work in ready.drain(..) {
                 match work {
                     Ready::Packet(packet) => t.packet(&packet), Ready::Event(event) => t.event(event), Ready::Call(call) => call(&mut t),
                 }
@@ -225,9 +271,25 @@ fn worker(host: &std::sync::Weak<Host>, tcc: &Shared, queue: &mpsc::Receiver<Wor
             let now = clock();
             if now - last_tick >= 100 { last_tick = now; t.tick(now); }
             host.settings_changed(&t);
-            host.load_tables(&t, tcc);
-            let (own, outside) = t.take_actions().into_iter().partition::<Vec<_>, _>(|action| matches!(action, Action::Ui(_)));
-            for action in own { t.act(action); }
+            let lang = toolbox_tcc::game::language(&t);
+            if last_language != lang {
+                last_language.clear();
+                last_language.push_str(lang);
+                host.load_tables(&t, tcc);
+            }
+            let outside = if t.has_actions() {
+                let mut outside = Vec::new();
+                for action in t.take_actions() {
+                    if matches!(action, Action::Ui(_)) {
+                        t.act(action);
+                    } else {
+                        outside.push(action);
+                    }
+                }
+                outside
+            } else {
+                Vec::new()
+            };
             let moved = std::mem::replace(&mut last_game, host.game()) != host.game();
             (outside, t.is_dirty() || t.has_actions() || moved)
         };
@@ -238,7 +300,7 @@ fn worker(host: &std::sync::Weak<Host>, tcc: &Shared, queue: &mpsc::Receiver<Wor
 enum Ready { Packet(Packet), Event(Event), Call(Box<dyn FnOnce(&mut Tcc) + Send>) }
 fn read(work: Work) -> Option<Ready> {
     Some(match work {
-        Work::Packet { name, layout, bytes, time } => Ready::Packet(Packet { name, time, fields: layout.parse(&bytes).ok()? }),
+        Work::Packet { name, layout, bytes, time } => Ready::Packet(Packet { name, time, fields: layout.parse(bytes.as_slice()).ok()? }),
         Work::Event(event) => Ready::Event(event), Work::Call(call) => Ready::Call(call),
     })
 }
@@ -278,12 +340,14 @@ pub(crate) fn install(root: &Path, runtime: &mut Runtime, owner: &Owner, dispatc
     host.game.store(services.client.as_ref().map_or(0, |client| client.game_pid), Ordering::Release);
     *host.network.lock().unwrap() = Some(services.wake.clone());
     host.outgoing.lock().unwrap().clear();
+    host.has_outgoing.store(false, Ordering::Release);
     *host.log.lock().unwrap() = Some(chat.clone());
     *host.queries.lock().unwrap() = match &services.client {
         Some(client) => Some(Queries { broker: client.queries.clone(), client: client.client_id, owner: owner.clone(), asked: vec![],
             _wake: client.queries.bind_waker(owner, services.wake.clone())? }),
         None => None,
     };
+    host.has_queries.store(false, Ordering::Release);
     for (name, layout) in toolbox_tcc::layouts() {
         if dispatch.opcode_for_name(name).is_some() && dispatch.latest_version(name).is_err() {
             dispatch.add_definition(name, 1, layout, false)?;
@@ -299,9 +363,14 @@ pub(crate) fn install(root: &Path, runtime: &mut Runtime, owner: &Owner, dispatc
         let options = HookOptions { order: -1_000_000., filter: HookFilter { fake: Some(false), incoming: None, modified: None, silenced: None }, once: false };
         runtime.hook_raw(owner, dispatch, name, options, move |dispatch, _, bytes, _, _, _| {
             if host.session.load(Ordering::Relaxed) == session {
-                let named = message.and_then(|field| message_name(dispatch, text(&layout.parse(bytes).ok()?, field)));
+                let named = message.and_then(|field| {
+                    if let Some(msg) = layout.flat_layout().and_then(|fl| fl.header_reader(bytes)).and_then(|h| h.string(field)) {
+                        return message_name(dispatch, &msg);
+                    }
+                    message_name(dispatch, text(&layout.parse(bytes).ok()?, field))
+                });
                 if let Some((number, name)) = named { host.call(move |t| { Arc::make_mut(&mut t.game.message_names).insert(number, name); }); }
-                host.push(Work::Packet { name, layout: layout.clone(), bytes: bytes.into(), time: clock() });
+                host.push(Work::Packet { name, layout: layout.clone(), bytes: SmallPacket::from_slice(bytes), time: clock() });
             }
             RawHookOutcome::Pass
         })?;
@@ -353,7 +422,7 @@ pub(crate) fn install(root: &Path, runtime: &mut Runtime, owner: &Owner, dispatc
     if let Ok(layout) = layout(dispatch, "S_JOIN_PRIVATE_CHANNEL") {
         let to = host.clone();
         runtime.hook_raw(owner, dispatch, "S_JOIN_PRIVATE_CHANNEL", made(999.), move |_, _, bytes, _, _, _| {
-            to.push(Work::Packet { name: "S_JOIN_PRIVATE_CHANNEL", layout: layout.clone(), bytes: bytes.into(), time: clock() });
+            to.push(Work::Packet { name: "S_JOIN_PRIVATE_CHANNEL", layout: layout.clone(), bytes: SmallPacket::from_slice(bytes), time: clock() });
             RawHookOutcome::Pass
         })?;
     }
@@ -418,8 +487,15 @@ pub(crate) fn install(root: &Path, runtime: &mut Runtime, owner: &Owner, dispatc
     // A hello from or to TCC's author lights the player up for ten seconds.
     if let Some(model) = services.model.clone() {
         let (timers, me) = (runtime.clone(), owner.clone());
-        runtime.hook_parsed_readonly(owner, dispatch, "S_SYSTEM_MESSAGE", 1, HookOptions::default(), move |dispatch, fields, _, _| {
-            let message = text(fields, "message");
+        runtime.hook_lazy_readonly(owner, dispatch, "S_SYSTEM_MESSAGE", 1, HookOptions::default(), move |dispatch, view, _, _| {
+            let msg_owned;
+            let message = if let Some(msg) = view.flat_header().and_then(|h| h.string("message")) {
+                msg_owned = msg;
+                msg_owned.as_str()
+            } else {
+                let Ok(fields) = view.parsed(dispatch) else { return None };
+                text(fields, "message")
+            };
             if !message.contains("Foglio") || model.me.in_dungeon() || model.me.in_battleground() { return None; }
             if !dispatch.parse_system_message(message).is_ok_and(|m| matches!(m.id.as_str(), "SMT_FRIEND_SEND_HELLO" | "SMT_FRIEND_RECEIVE_HELLO")) { return None; }
             let id = model.me.snapshot()["gameId"].clone();
@@ -433,6 +509,9 @@ pub(crate) fn install(root: &Path, runtime: &mut Runtime, owner: &Owner, dispatc
     let poll = move |dispatch: &mut Dispatch| -> Result<()> {
         if to.session.load(Ordering::Relaxed) != session { return Ok(()); }
         to.answers();
+        if !to.has_outgoing.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
         let actions = std::mem::take(&mut *to.outgoing.lock().unwrap());
         for action in actions {
             let what = format!("{action:?}");
@@ -448,6 +527,8 @@ pub(crate) fn install(root: &Path, runtime: &mut Runtime, owner: &Owner, dispatc
             if host.session.load(Ordering::Acquire) != session { return; }
             host.game.store(0, Ordering::Release);
             *host.queries.lock().unwrap() = None;
+            host.has_queries.store(false, Ordering::Release);
+            host.has_outgoing.store(false, Ordering::Release);
             host.call(|t| { toolbox_tcc::interop::firebase::unregister_all(t); game::disconnect(t); t.save_all(); });
         })),
         poll: Some(Arc::new(poll)), save_state: None, restore_state: None,

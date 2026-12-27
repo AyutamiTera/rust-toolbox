@@ -251,38 +251,43 @@ fn install(
         runtime.hook_parsed(owner,dispatch,name,1,HookOptions::default(),move|dispatch,fields,_,_|{let value=Value::Object(toolbox_plugin::game_model::packet(fields));let current=engine.state.lock().unwrap().current.clone();if let Some(current)=current.filter(|_|kind(&value)){if name=="S_REJECT_CONTRACT"{let _=engine.message(dispatch,&format!("{} aborted negotiation.",current["name"].as_str().unwrap_or("undefined")));if value["type"]==35{let _=packet::send(dispatch,"C_TRADE_BROKER_REJECT_SUGGEST",1,json!({"playerId":current["playerId"],"listing":current["listing"]}));}}engine.state.lock().unwrap().contract=None;let _=engine.end(dispatch);ParsedHookOutcome::Silenced}else{ParsedHookOutcome::Pass}})?;
     }
     let engine = source.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_SYSTEM_MESSAGE",
         1,
         HookOptions::default(),
-        move |dispatch, fields, _, _| {
-            let current = engine.state.lock().unwrap().current.clone();
-            if let Some(current) = current {
-                if let Some(message) = fields
-                    .get("message")
-                    .map(toolbox_plugin::game_model::value)
-                    .and_then(|value| value.as_str().map(str::to_owned))
-                {
-                    if let Ok(message) = dispatch.parse_system_message(&message) {
-                        if message.id == "SMT_MEDIATE_TRADE_CANCEL_OPPONENT" {
-                            let _ = engine.message(
-                                dispatch,
-                                &format!(
-                                    "{} cancelled negotiation.",
-                                    current["name"].as_str().unwrap_or("undefined")
-                                ),
-                            );
-                            return ParsedHookOutcome::Silenced;
-                        }
-                        if message.id == "SMT_MEDIATE_SUCCESS_SELL" {
-                            let _ = engine.message(dispatch, "Deal successful");
-                        }
+        move |dispatch, view, _, _| {
+            let current = engine.state.lock().unwrap().current.clone()?;
+            let message = view
+                .flat_header()
+                .and_then(|h| h.string("message"))
+                .or_else(|| {
+                    view.parsed(dispatch).ok().and_then(|fields| {
+                        fields
+                            .get("message")
+                            .map(toolbox_plugin::game_model::value)
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                    })
+                });
+            if let Some(message) = message {
+                if let Ok(message) = dispatch.parse_system_message(&message) {
+                    if message.id == "SMT_MEDIATE_TRADE_CANCEL_OPPONENT" {
+                        let _ = engine.message(
+                            dispatch,
+                            &format!(
+                                "{} cancelled negotiation.",
+                                current["name"].as_str().unwrap_or("undefined")
+                            ),
+                        );
+                        return Some(false);
+                    }
+                    if message.id == "SMT_MEDIATE_SUCCESS_SELL" {
+                        let _ = engine.message(dispatch, "Deal successful");
                     }
                 }
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let engine = source.clone();

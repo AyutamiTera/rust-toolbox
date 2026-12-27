@@ -878,9 +878,22 @@ impl Controller {
         } else {
             return Ok(());
         }
+        #[cfg(feature = "shinra-preview")]
+        {
+            let mut cache = self.meter_cache.lock().unwrap();
+            if cache.as_ref().is_some_and(|(_, dirty)| !dirty) {
+                *cache = None;
+            }
+        }
         self.touch();
-        self.logs.lock().unwrap().status = None;
+        {
+            let mut logs = self.logs.lock().unwrap();
+            logs.status = None;
+            logs.seen.clear();
+            logs.seen.shrink_to_fit();
+        }
         self.note("INFO", "[engine] Proxy stopped");
+        crate::reclaim_memory();
         Ok(())
     }
     pub fn note(&self, level: &str, message: impl Into<String>) {

@@ -171,7 +171,7 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
         show(t, State { name: name.into(), server_id, ..State::default() });
     }
     let class = Class::from_model(model);
-    let info = t.db.monster(model, 0).map_or_else(|| class.display().to_owned(), |monster| monster.name.clone());
+    let info = t.db.monster(model, 0).map_or_else(|| class.display().to_owned(), |monster| monster.name.to_owned());
     let menu = &mut t.player_menu;
     (menu.level, menu.class, menu.info) = (p.i32("level"), class, info);
     (menu.no_party, menu.no_guild) = (!p.bool("hasParty"), !p.bool("hasGuild"));

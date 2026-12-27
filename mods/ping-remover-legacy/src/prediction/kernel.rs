@@ -352,7 +352,7 @@ impl Kernel {
                     passives_set_core
                         .upgrade()
                         .map(|core| core.passives_set_shared())
-                        .unwrap_or_else(|| Arc::new(std::collections::HashSet::new()))
+                        .unwrap_or_else(|| Arc::new(toolbox_core::FastHashSet::default()))
                 }),
                 tables.clone(),
                 Arc::new(move || {

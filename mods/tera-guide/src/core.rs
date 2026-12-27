@@ -4,7 +4,7 @@ use super::{
 };
 use anyhow::{Context as _, Result};
 use indexmap::IndexMap;
-use std::collections::{HashMap, HashSet};
+use toolbox_plugin::{FastHashMap as HashMap, FastHashSet as HashSet};
 use toolbox_plugin::{CowHookOutcome, HookOptions, RawHookOutcome};
 
 pub(super) enum Task {
@@ -58,15 +58,15 @@ impl Default for Core {
             skill_type: 0,
             generation: 0,
 
-            classes: HashMap::new(),
+            classes: HashMap::default(),
             settings: V::Undefined,
             commands: V::Undefined,
             guide_data: V::Undefined,
             handler_data: V::Undefined,
-            hooks: HashMap::new(),
+            hooks: HashMap::default(),
             hook_names: indexmap::IndexSet::new(),
             party_hook: false,
-            timers: HashMap::new(),
+            timers: HashMap::default(),
             language: "en".into(),
             pending_commands: vec![],
             command_changed: false,

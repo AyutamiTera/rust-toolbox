@@ -79,6 +79,25 @@ impl Presence {
             }
         }
     }
+
+    /// Stops any active Discord presence worker without blocking the UI thread,
+    /// allowing it to clear Discord activity and release its thread stack and buffers.
+    /// Subsequent `update(Some(...))` calls cleanly start a fresh worker.
+    pub fn stop(&mut self) {
+        *self.shared.desired.lock().unwrap() = None;
+        if let Some(worker) = self.worker.take() {
+            let old = std::mem::replace(&mut self.shared, Arc::new(Shared::default()));
+            #[cfg(feature = "memory-profile")]
+            toolbox_native::memory_profile::register(&self.shared);
+            old.stop.store(true, Ordering::Release);
+            worker.thread().unpark();
+            let _ = thread::Builder::new()
+                .name("shinra-presence-stop".into())
+                .spawn(move || {
+                    let _ = worker.join();
+                });
+        }
+    }
 }
 
 impl Drop for Presence {

@@ -151,7 +151,7 @@ fn install(
         5,
         HookOptions::default(),
         move |dispatch, view, _, _| {
-            let pair = match (loc_fields, view.flat()) {
+            let pair = match (loc_fields, view.flat_header()) {
                 (Some((f_loc, f_w)), Some(reader)) => {
                     (reader.read_field(f_loc), reader.read_field(f_w))
                 }

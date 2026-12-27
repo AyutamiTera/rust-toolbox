@@ -35,7 +35,7 @@ fn install(
     let (last, now) = (moved.clone(), clock.clone());
     let kind = dispatch.flat_layout("C_PLAYER_LOCATION", Some(5)).ok().flatten().and_then(|layout| layout.field("type"));
     runtime.hook_lazy_readonly(owner, dispatch, "C_PLAYER_LOCATION", 5, HookOptions::default(), move |dispatch, view, _, _| {
-        let kind = match (kind, view.flat()) {
+        let kind = match (kind, view.flat_header()) {
             (Some(field), Some(reader)) => reader.read_u32(field).map(u64::from),
             _ => view.parsed(dispatch).ok().and_then(|event| event.get("type")).and_then(FieldValue::as_u64),
         };

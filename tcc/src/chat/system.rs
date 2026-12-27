@@ -16,7 +16,7 @@ pub fn analyze_raw(t: &mut Tcc, raw: &str) {
 /// Handle one whose name is known, e.g. `("@0\vUserName\vFoo", "SMT_FRIEND_IS_CONNECTED")`.
 pub fn analyze(t: &mut Tcc, parameters: &str, name: &str) {
     if t.settings.user_excluded_sys_msg.iter().any(|hidden| hidden == name) { return; }
-    let Some(template) = t.db.messages.get(name).cloned() else { return };
+    let Some(template) = t.db.messages.get(name).map(|m| m.to_owned_data()) else { return };
     let m = &Message { parameters, template: &template };
     match name {
         "SMT_FRIEND_IS_CONNECTED" | "SMT_FRIEND_WALK_INTO_SAME_AREA" => {

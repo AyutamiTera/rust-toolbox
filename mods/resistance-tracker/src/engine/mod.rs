@@ -17,13 +17,13 @@ use toolbox_plugin::{
     session::ClientServices,
     settings::Settings,
     transport::WakeSlot,
-    CowHookOutcome, Dispatch, FieldValue, HookFilter, HookOptions, Name,
+    CowHookOutcome, Dispatch, FastHashMap as HashMap, FieldValue, HookFilter, HookOptions, Name,
 };
 use anyhow::Result;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -1873,9 +1873,9 @@ pub fn install(
         bosses: IndexMap::new(),
         session_base_cache: IndexMap::new(),
         target_abnormals: IndexMap::new(),
-        abn_meta_cache: HashMap::new(),
-        dc_pending: HashMap::new(),
-        tooltip_throttle: HashMap::new(),
+        abn_meta_cache: HashMap::default(),
+        dc_pending: HashMap::default(),
+        tooltip_throttle: HashMap::default(),
     }));
 
     // Register commands FIRST (even if protocol binding fails).
@@ -2054,7 +2054,7 @@ pub fn install(
                     version,
                     observe_opts,
                     move |dispatch, view, _, _| {
-                        let gid = match (f_gid, view.flat()) {
+                        let gid = match (f_gid, view.flat_header()) {
                             (Some(f), Some(r)) => r.read_u64(f),
                             _ => view
                                 .parsed(dispatch)
@@ -2087,7 +2087,7 @@ pub fn install(
                     version,
                     observe_opts,
                     move |dispatch, view, _, _| {
-                        let gid = match (f_gid, view.flat()) {
+                        let gid = match (f_gid, view.flat_header()) {
                             (Some(f), Some(r)) => r.read_u64(f),
                             _ => view
                                 .parsed(dispatch)
@@ -2120,7 +2120,7 @@ pub fn install(
                     version,
                     observe_opts,
                     move |dispatch, view, _, _| {
-                        let dead_gid = match (fields, view.flat()) {
+                        let dead_gid = match (fields, view.flat_header()) {
                             (Some((f_alive, f_gid)), Some(r)) => {
                                 if r.read_bool(f_alive).unwrap_or(false) {
                                     return None;
@@ -2172,7 +2172,7 @@ pub fn install(
             version,
             observe_opts,
             move |dispatch, view, _, _| {
-                let packets = match (fields, view.flat()) {
+                let packets = match (fields, view.flat_header()) {
                     (Some((f_target, f_id, f_stacks)), Some(r)) => {
                         let Some(target) = r.read_u64(f_target) else {
                             return None;
@@ -2231,7 +2231,7 @@ pub fn install(
             version,
             observe_opts,
             move |dispatch, view, _, _| {
-                let packets = match (fields, view.flat()) {
+                let packets = match (fields, view.flat_header()) {
                     (Some((f_target, f_id, f_stacks)), Some(r)) => {
                         let Some(target) = r.read_u64(f_target) else {
                             return None;
@@ -2288,7 +2288,7 @@ pub fn install(
             version,
             observe_opts,
             move |dispatch, view, _, _| {
-                let pair = match (fields, view.flat()) {
+                let pair = match (fields, view.flat_header()) {
                     (Some((f_target, f_id)), Some(r)) => {
                         r.read_u64(f_target).zip(r.read_u32(f_id))
                     }

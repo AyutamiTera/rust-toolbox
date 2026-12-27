@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
     io::Read,
     path::{Component, Path, PathBuf},
     sync::{
@@ -15,7 +14,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use toolbox_core::{HookOptions, RawHookOutcome};
+use toolbox_core::{FastHashMap as HashMap, FastHashSet as HashSet, HookOptions, RawHookOutcome};
 use toolbox_plugin::Dispatch;
 pub struct Data {
     pub ready: Arc<dyn Fn() -> bool + Send + Sync>,

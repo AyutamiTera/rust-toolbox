@@ -14,7 +14,7 @@ use anyhow::{bail, ensure, Context, Result};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{json, Map, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -23,6 +23,7 @@ use std::{
         Arc, Mutex, OnceLock,
     },
 };
+use toolbox_plugin::FastHashSet as HashSet;
 
 const DEFAULT_CONFIG: &str = include_str!("../../../native/assets/lotus-cycle/default-config.json");
 const DUNGEON_ZONES: &str = include_str!("../../../native/assets/lotus-cycle/dungeon-zones.json");
@@ -486,10 +487,10 @@ impl Lotus {
         u64_field(packet, key).is_some_and(|id| self.model.me.is(id))
     }
     fn ingame(&self) -> bool {
-        self.game.snapshot().state == GameStateKind::Ingame
+        self.game.state() == GameStateKind::Ingame
     }
     fn loading_screen(&self) -> bool {
-        self.game.snapshot().loading
+        self.game.is_loading()
     }
     fn remaining(&self, id: u32) -> Option<f64> {
         self.model
@@ -2782,7 +2783,7 @@ pub fn install(
             block_list_seen: false,
             manual_block_held: false,
             hidden_block_actions: IndexMap::new(),
-            transition_loading: services.game.snapshot().loading,
+            transition_loading: services.game.is_loading(),
             removal_timer: None,
             pending_removals: IndexMap::new(),
             hidden_lotus_actions: IndexMap::new(),
@@ -2791,7 +2792,7 @@ pub fn install(
             seen_server_actions: IndexSet::new(),
             premium_list_seen: false,
             lotus_skill_list_seen: false,
-            lotus_skill_ids: HashSet::new(),
+            lotus_skill_ids: HashSet::default(),
             engine: Cycle::default(),
             followup: Followup::default(),
             alias_owned: false,
@@ -2891,7 +2892,7 @@ pub fn install(
                     if this.sending.load(Ordering::Acquire) {
                         return None;
                     }
-                    if let Some(reader) = view.flat() {
+                    if let Some(reader) = view.flat_header() {
                         match hook {
                             Hook::Abnormality(_) => {
                                 if let Some(ft) = f_target {
@@ -2943,15 +2944,21 @@ pub fn install(
             )?;
             continue;
         }
-        runtime.hook_parsed(owner, dispatch, name, version, options, move |dispatch, fields, _, meta| {
+        runtime.hook_lazy_readonly(owner, dispatch, name, version, options, move |dispatch, view, _, meta| {
             let Some(this) = weak.upgrade() else {
-                return ParsedHookOutcome::Pass;
+                return None;
             };
             if this.sending.load(Ordering::Acquire) {
-                return ParsedHookOutcome::Pass;
+                return None;
             }
+            let Ok(fields) = view.parsed(dispatch) else {
+                return None;
+            };
             let packet = Value::Object(game_model::packet(fields));
-            this.on_packet(dispatch, hook, &packet, meta.fake)
+            match this.on_packet(dispatch, hook, &packet, meta.fake) {
+                ParsedHookOutcome::Silenced => Some(false),
+                _ => None,
+            }
         })?;
     }
     for (name, options) in [

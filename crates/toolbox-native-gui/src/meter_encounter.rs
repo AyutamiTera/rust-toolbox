@@ -42,7 +42,17 @@ fn looks_the_same(old: &[BuffRow], new: &[BuffRow]) -> bool {
                     .eq(new.stacks.iter().map(|stack| (stack.stack, stack.duration)))
         })
 }
+#[derive(Default)]
+struct OpenEncounters(Vec<gpui::WindowHandle<EncounterWindow>>);
+impl gpui::Global for OpenEncounters {}
+
 impl EncounterWindow {
+    pub fn close(cx: &mut gpui::App) {
+        let handles = std::mem::take(&mut cx.default_global::<OpenEncounters>().0);
+        for handle in handles {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     pub fn open(
         controller: Arc<Mutex<Controller>>,
         id: u64,
@@ -52,7 +62,8 @@ impl EncounterWindow {
             let c = controller.lock().unwrap();
             (c.meter_encounter(id)?, c.meter_preferences_shared_with_seq()?)
         };
-        Self::open_with(controller, id, report, preferences, prefs_seq, cx)?;
+        let handle = Self::open_with(controller, id, report, preferences, prefs_seq, cx)?;
+        cx.default_global::<OpenEncounters>().0.push(handle);
         Ok(())
     }
     fn open_with(
@@ -384,8 +395,11 @@ impl Render for EncounterWindow {
             }
         }
         let a = &self.preferences.appearance;
-        div()
-            .id("encounter-detail")
+        gpui::image_cache(gpui::retain_all("encounter-images"))
+            .size_full()
+            .child(
+                div()
+                    .id("encounter-detail")
             .size_full()
             .rounded(px(10. * s))
             .overflow_hidden()
@@ -437,6 +451,7 @@ impl Render for EncounterWindow {
                         );
                     }
                 }),
+            ),
             )
     }
 }

@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -18,7 +18,7 @@ use toolbox_plugin::{
     query::{Broker, Request, Ticket, WakeRegistration},
     runtime::{Owner, Runtime},
     settings::Settings,
-    Dispatch, FieldValue, HookOptions, Name,
+    Dispatch, FastHashMap as HashMap, FieldValue, HookOptions, Name,
 };
 
 /// Questions to the game that may be open at the same time.
@@ -436,8 +436,9 @@ mod tests {
         let mut memory = Memory::default();
         memory.learn(Question::Achievements(ids.into()), rows);
         memory.texts = [(1, "Slayer"), (2, "Kill monsters"), (3, "Kill bosses")]
+            .into_iter()
             .map(|(id, text)| (id, text.to_owned()))
-            .into();
+            .collect();
         memory
     }
     fn compare(memory: &mut Memory, character: &str, id: i32, amounts: &[(i32, i32)]) -> Vec<String> {
@@ -547,7 +548,7 @@ mod tests {
         assert!(matches!(&question, Question::Texts(ids) if *ids == [1, 2]));
         memory.learn(question, &[json!({"attributes":{"id":1,"string":"Slayer"}})]);
         assert!(matches!(memory.next(&update(&[7, 9])), Next::Compare));
-        assert_eq!(memory.texts, [(1, "Slayer".to_owned()), (2, String::new())].into());
+        assert_eq!(memory.texts, [(1, "Slayer".to_owned()), (2, String::new())].into_iter().collect());
 
         // A very long list is asked for in parts.
         let many = update(&(1000..2000).collect::<Vec<_>>());

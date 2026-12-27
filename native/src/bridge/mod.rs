@@ -517,6 +517,8 @@ impl Bridge {
         if let Some(handle) = handle {
             let _ = handle.join();
         }
+        #[cfg(windows)]
+        windows::release_scan_buffer();
     }
 }
 impl Drop for Bridge {

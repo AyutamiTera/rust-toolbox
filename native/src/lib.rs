@@ -51,16 +51,55 @@ pub mod transport;
 pub mod updates;
 mod web;
 
-/// Hints the Windows process heap to coalesce and release unused committed segments
-/// after large transient work (game-data archiving, logout, engine stop, GPK staging).
+/// Hints every Windows heap in this process to coalesce and release unused committed
+/// segments after large transient work (game-data archiving, logout, engine stop, GPK staging).
 /// Never call on packet hot paths.
 pub fn compact_heap() {
     #[cfg(windows)]
     unsafe {
-        let heap = windows_sys::Win32::System::Memory::GetProcessHeap();
-        if !heap.is_null() {
-            windows_sys::Win32::System::Memory::HeapCompact(heap, 0);
+        use windows_sys::Win32::System::Memory::{GetProcessHeaps, HeapCompact, GetProcessHeap};
+        let mut stack = [std::ptr::null_mut(); 32];
+        let count = GetProcessHeaps(stack.len() as u32, stack.as_mut_ptr()) as usize;
+        if count == 0 {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                HeapCompact(heap, 0);
+            }
+            return;
         }
+        if count <= stack.len() {
+            for &heap in &stack[..count] {
+                if !heap.is_null() {
+                    HeapCompact(heap, 0);
+                }
+            }
+        } else {
+            let mut heaps = vec![std::ptr::null_mut(); count];
+            let filled = GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize;
+            for &heap in &heaps[..filled.min(heaps.len())] {
+                if !heap.is_null() {
+                    HeapCompact(heap, 0);
+                }
+            }
+        }
+    }
+}
+
+/// Compacts all process heaps and asks Windows Memory Manager to trim unused resident
+/// working-set pages back to the OS after cold lifecycle transitions (engine stop, game
+/// disconnect, large data/GPK ingestion completion, window close, minimize to tray).
+/// Never call on packet hot paths, render loops, or periodic polling timers.
+pub fn reclaim_memory() {
+    compact_heap();
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::{
+            Memory::SetProcessWorkingSetSizeEx,
+            Threading::GetCurrentProcess,
+        };
+        // Passing (usize::MAX, usize::MAX) instructs Windows to trim unused working-set
+        // pages without imposing artificial hard min/max quotas.
+        let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
     }
 }
 /// What the app needs from downloaded mods: their settings, and what their pages and windows show.

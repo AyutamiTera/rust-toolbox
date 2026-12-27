@@ -7,7 +7,8 @@ use toolbox_plugin::{
 };
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
+use toolbox_plugin::FastHashSet as HashSet;
 enum Stage {
     Matching,
     Strings,
@@ -62,7 +63,7 @@ impl Names {
         };
         match self.stage {
             Stage::Matching => {
-                let mut ids = HashSet::new();
+                let mut ids = HashSet::default();
                 fn visit(value: &Value, ids: &mut HashSet<u64>) {
                     match value {
                         Value::Array(values) => {

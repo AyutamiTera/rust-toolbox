@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Sender},
@@ -20,7 +20,8 @@ use std::{
     time::Duration,
 };
 use toolbox_core::{
-    codec::CompiledDefinition, Dispatch, FieldValue as F, HookFilter, HookOptions, Name, RawHookOutcome,
+    codec::CompiledDefinition, Dispatch, FastHashMap, FastHashSet, FieldValue as F, HookFilter,
+    HookOptions, Name, RawHookOutcome,
 };
 type Packet = BTreeMap<Name, F>;
 trait PacketFields {
@@ -39,7 +40,7 @@ impl PacketFields for toolbox_core::codec::FlatReader<'_> {
 }
 struct PacketDecoder {
     compiled: Arc<CompiledDefinition>,
-    flat: Option<toolbox_core::codec::FlatLayout>,
+    flat: Option<Arc<toolbox_core::codec::FlatLayout>>,
 }
 pub type BossKilled = Arc<dyn Fn(&State, u64) -> Result<()> + Send + Sync>;
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -60,22 +61,22 @@ pub struct State {
     pub pending_inspect: VecDeque<String>,
     pub ended_bosses: VecDeque<u64>,
     pub has_ended_bosses: Arc<AtomicBool>,
-    reported_kills: HashSet<u64>,
+    reported_kills: FastHashSet<u64>,
     pub on_boss_killed: Option<BossKilled>,
     pub worker_handle: Option<usize>,
     pub server_name: String,
     pub signals: VecDeque<crate::events::Signal>,
     pub chats: VecDeque<crate::chat::Message>,
-    pub runemarks: HashMap<u64, u8>,
+    pub runemarks: FastHashMap<u64, u8>,
     pub catalog: Arc<Catalog>,
     pub server: u32,
-    last_hp: HashMap<(u64, u32), (u64, i64, i64)>,
-    pub party: HashSet<PlayerKey>,
-    detected_bosses: HashSet<u64>,
-    detected_templates: HashSet<(u32, u32)>,
+    last_hp: FastHashMap<(u64, u32), (u64, i64, i64)>,
+    pub party: FastHashSet<PlayerKey>,
+    detected_bosses: FastHashSet<u64>,
+    detected_templates: FastHashSet<(u32, u32)>,
     pub current_zone: u32,
     pub location: Option<(u32, u32, u32)>,
-    pub active_fight_bosses: HashSet<u64>,
+    pub active_fight_bosses: FastHashSet<u64>,
     pub fight_started: Option<i64>,
     pub presence: presence::State,
     pub is_raid: bool,
@@ -689,22 +690,22 @@ impl Session {
             pending_inspect: VecDeque::new(),
             ended_bosses: VecDeque::new(),
             has_ended_bosses: Arc::new(AtomicBool::new(false)),
-            reported_kills: HashSet::new(),
+            reported_kills: FastHashSet::default(),
             on_boss_killed: None,
             worker_handle: None,
             server_name: server.to_string(),
             signals: VecDeque::new(),
             chats: VecDeque::new(),
-            runemarks: HashMap::new(),
+            runemarks: FastHashMap::default(),
             catalog,
             server,
-            last_hp: HashMap::new(),
-            party: HashSet::new(),
-            detected_bosses: HashSet::new(),
-            detected_templates: HashSet::new(),
+            last_hp: FastHashMap::default(),
+            party: FastHashSet::default(),
+            detected_bosses: FastHashSet::default(),
+            detected_templates: FastHashSet::default(),
             current_zone: 0,
             location: None,
-            active_fight_bosses: HashSet::new(),
+            active_fight_bosses: FastHashSet::default(),
             fight_started: None,
             presence: presence::State::default(),
             is_raid: false,
@@ -771,13 +772,45 @@ impl Session {
                     | "S_BAN_PARTY_MEMBER"
             );
             let flat = match packet_name {
-                "S_EACH_SKILL_RESULT"|"S_USER_LOCATION"|"S_NPC_LOCATION"|"C_PLAYER_LOCATION"|
-                "S_ACTION_STAGE"|"S_ACTION_END"|"S_CREATURE_CHANGE_HP"|"S_PLAYER_CHANGE_MP"|
-                "S_ABNORMALITY_BEGIN"|"S_ABNORMALITY_REFRESH"|"S_ABNORMALITY_END"|
-                "S_ABNORMALITY_DAMAGE_ABSORB"|"S_BOSS_GAGE_INFO"|"S_NPC_STATUS"|
-                "S_DESPAWN_NPC"|"S_DESPAWN_USER"|"S_INSTANT_MOVE"|"S_INSTANT_DASH"|
-                "S_CREATURE_ROTATE"|"S_CREATURE_LIFE"=>toolbox_core::codec::FlatLayout::compile(&compiled),
-                _=>None,
+                "S_EACH_SKILL_RESULT"
+                | "S_USER_LOCATION"
+                | "S_NPC_LOCATION"
+                | "C_PLAYER_LOCATION"
+                | "S_ACTION_STAGE"
+                | "S_ACTION_END"
+                | "S_CREATURE_CHANGE_HP"
+                | "S_PLAYER_CHANGE_MP"
+                | "S_ABNORMALITY_BEGIN"
+                | "S_ABNORMALITY_REFRESH"
+                | "S_ABNORMALITY_END"
+                | "S_ABNORMALITY_DAMAGE_ABSORB"
+                | "S_BOSS_GAGE_INFO"
+                | "S_NPC_STATUS"
+                | "S_DESPAWN_NPC"
+                | "S_DESPAWN_USER"
+                | "S_INSTANT_MOVE"
+                | "S_INSTANT_DASH"
+                | "S_CREATURE_ROTATE"
+                | "S_CREATURE_LIFE"
+                | "S_SPAWN_USER"
+                | "S_SPAWN_NPC"
+                | "S_LOGIN"
+                | "S_SPAWN_ME"
+                | "S_LOAD_TOPO"
+                | "S_USER_STATUS"
+                | "S_PLAYER_STAT_UPDATE"
+                | "S_PARTY_MEMBER_STAT_UPDATE"
+                | "S_START_COOLTIME_SKILL"
+                | "S_DECREASE_COOLTIME_SKILL"
+                | "S_CREST_MESSAGE"
+                | "S_WEAK_POINT"
+                | "S_CHAT"
+                | "S_WHISPER"
+                | "S_PRIVATE_CHAT"
+                | "S_SPAWN_PROJECTILE"
+                | "S_START_USER_PROJECTILE"
+                | "S_VISIT_NEW_SECTION" => compiled.flat_layout().cloned(),
+                _ => None,
             };
             let compiled=Arc::new(PacketDecoder{compiled,flat});
             let paused_ref = paused_flag.clone();
@@ -1896,22 +1929,22 @@ mod tests {
             pending_inspect: VecDeque::new(),
             ended_bosses: VecDeque::new(),
             has_ended_bosses: Arc::new(AtomicBool::new(false)),
-            reported_kills: HashSet::new(),
+            reported_kills: FastHashSet::default(),
             on_boss_killed: None,
             worker_handle: None,
             server_name: String::new(),
             signals: VecDeque::new(),
             chats: VecDeque::new(),
-            runemarks: HashMap::new(),
+            runemarks: FastHashMap::default(),
             catalog: Arc::new(Catalog::default()),
             server: 0,
-            last_hp: HashMap::new(),
-            party: HashSet::new(),
-            detected_bosses: HashSet::new(),
-            detected_templates: HashSet::new(),
+            last_hp: FastHashMap::default(),
+            party: FastHashSet::default(),
+            detected_bosses: FastHashSet::default(),
+            detected_templates: FastHashSet::default(),
             current_zone: 0,
             location: None,
-            active_fight_bosses: HashSet::new(),
+            active_fight_bosses: FastHashSet::default(),
             fight_started: None,
             presence: presence::State::default(),
             is_raid: false,

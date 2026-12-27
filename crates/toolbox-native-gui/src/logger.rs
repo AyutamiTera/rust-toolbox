@@ -126,6 +126,12 @@ impl Panel {
         {
             self.session = None;
             self.clear_detail();
+            if sessions.is_empty() {
+                self.presets.clear();
+                self.presets.shrink_to_fit();
+                self.logs.clear();
+                self.logs.shrink_to_fit();
+            }
             self.generation = self.generation.wrapping_add(1);
             self.busy = false;
             if let Some(view) = sessions.last() {

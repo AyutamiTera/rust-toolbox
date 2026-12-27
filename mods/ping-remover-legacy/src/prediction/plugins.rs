@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use toolbox_core::{FieldValue, FlatField, FlatLayout, FlatReader, Vec3};
+use toolbox_core::{FieldValue, FlatField, FlatHeaderReader, FlatLayout, Vec3};
 use toolbox_plugin::{CowHookOutcome, Dispatch, PacketView};
 fn skill(event: &Value) -> u32 {
     id(&event["skill"])
@@ -38,7 +38,7 @@ pub fn install_stateless(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             if !host.kernel.settings.block() {
                 return Ok(CowHookOutcome::Pass);
             }
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_esr_target
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|t| host.kernel.library.is_me(t))
@@ -85,7 +85,7 @@ pub fn install_stateless(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
         "S_ACTION_STAGE",
         options(100., None, Some(false)),
         move |host, dispatch, view, _| {
-            let skill_id = if let Some(r) = view.flat() {
+            let skill_id = if let Some(r) = view.flat_header() {
                 if !f_stage_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -226,7 +226,7 @@ pub fn install_anti_desync(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             name,
             options(-10., Some(false), Some(false)),
             move |host, dispatch, view, _| {
-                if let Some(r) = view.flat() {
+                if let Some(r) = view.flat_header() {
                     let skill_id = f_skill
                         .and_then(|f| r.read_skill(f).map(|s| s.id).or_else(|| r.read_u32(f)))
                         .unwrap_or(0);
@@ -284,7 +284,7 @@ pub fn install_anti_desync(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             if !host.enabled(None)? {
                 return Ok(None);
             }
-            let loc = if let Some(r) = view.flat() {
+            let loc = if let Some(r) = view.flat_header() {
                 f_pl_loc.and_then(|f| r.read_vec3(f))
             } else {
                 let fields = view.parsed(dispatch)?;
@@ -309,7 +309,7 @@ pub fn install_anti_desync(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
         "S_ACTION_END",
         options(-10., Some(true), Some(false)),
         move |host, dispatch, view, _| {
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_ae_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -1144,7 +1144,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             name,
             options(-110., Some(false), Some(false)),
             move |host, dispatch, view, _| {
-                let (skill, continued, released) = match view.flat() {
+                let (skill, continued, released) = match view.flat_header() {
                     Some(reader) => fields.read(&reader),
                     None => press_of(event_of(dispatch, view)?.as_ref()),
                 };
@@ -1208,7 +1208,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
         "S_ACTION_STAGE",
         options(100., Some(true), Some(false)),
         move |host, dispatch, view, _| {
-            let (stage_num, skill, local) = if let Some(r) = view.flat() {
+            let (stage_num, skill, local) = if let Some(r) = view.flat_header() {
                 if !f_stage_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -1540,7 +1540,7 @@ impl PressFields {
         let field = |key| layout.and_then(|layout| layout.field(key));
         Self { skill: field("skill"), continued: field("continue"), press: field("press") }
     }
-    fn read(&self, reader: &FlatReader<'_>) -> (u32, bool, bool) {
+    fn read(&self, reader: &FlatHeaderReader<'_>) -> (u32, bool, bool) {
         let flag = |field: Option<FlatField>| field.and_then(|field| reader.read_bool(field));
         let skill = self.skill.and_then(|field| {
             reader.read_skill(field).map(|skill| skill.id).or_else(|| reader.read_u32(field))
@@ -1924,7 +1924,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ACTION_END",
         options(-10., Some(false), Some(false)),
         move |host, dispatch, view, _| {
-            let (event_id, event_type) = if let Some(r) = view.flat() {
+            let (event_id, event_type) = if let Some(r) = view.flat_header() {
                 if !f_ae_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -1981,7 +1981,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ACTION_END",
         options(-10., Some(true), Some(false)),
         move |host, dispatch, view, _| {
-            let (skill_type, event_id, event_type) = if let Some(r) = view.flat() {
+            let (skill_type, event_id, event_type) = if let Some(r) = view.flat_header() {
                 if !f_ae_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -2057,7 +2057,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_EACH_SKILL_RESULT",
         options(-5., None, Some(false)),
         move |host, dispatch, view, _| {
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_esr_react.and_then(|f| r.read_bool(f)).unwrap_or(false)
                     || f_esr_source
                         .and_then(|f| r.read_u64(f))
@@ -2183,7 +2183,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ACTION_STAGE",
         options(100., None, Some(false)),
         move |host, dispatch, view, _| {
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_st_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -2234,7 +2234,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
             name,
             options(100., None, Some(false)),
             move |host, dispatch, view, _| {
-                let (abnorm_id, duration) = if let Some(r) = view.flat() {
+                let (abnorm_id, duration) = if let Some(r) = view.flat_header() {
                     if !f_target
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|t| host.kernel.library.is_me(t))
@@ -2324,7 +2324,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ABNORMALITY_END",
         options(100., None, Some(false)),
         move |host, dispatch, view, _| {
-            let abnorm_id = if let Some(r) = view.flat() {
+            let abnorm_id = if let Some(r) = view.flat_header() {
                 if !f_ae_ab_target
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|t| host.kernel.library.is_me(t))
@@ -2901,7 +2901,7 @@ mod tests {
             let fields = PressFields::of(rig.host.flat_layout(&mut rig.dispatch, name).unwrap().as_deref());
             let seen = seen.clone();
             rig.host.hook_lazy_ro(&mut rig.dispatch, name, options(0., None, None), move |_, dispatch, view, _| {
-                let read = view.flat().map(|reader| fields.read(&reader));
+                let read = view.flat_header().map(|reader| fields.read(&reader));
                 let event = event_of(dispatch, view)?;
                 // Packets with lists in them always get unpacked.
                 if let Some(read) = read {

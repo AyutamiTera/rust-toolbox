@@ -3,16 +3,42 @@
 use crate::runtime::{Owner, Runtime};
 use anyhow::Result;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
-use toolbox_core::{Dispatch, FieldValue, HookFilter, HookOptions, ParsedHookOutcome};
+use toolbox_core::{Dispatch, FieldValue, HookFilter, HookOptions};
 
 pub use toolbox_plugin::game::{Event, Snapshot, State};
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 type Listener = Arc<dyn Fn(Event, Instant) + Send + Sync>;
+
+const FLAG_LOADING: u8 = 1 << 2;
+const FLAG_TBA: u8 = 1 << 3;
+const STATE_MASK: u8 = 0b11;
+
+#[inline]
+fn encode_state(state: State) -> u8 {
+    match state {
+        State::Invalid => 0,
+        State::CharacterLobby => 1,
+        State::Ingame => 2,
+    }
+}
+#[inline]
+fn decode_state(flags: u8) -> State {
+    match flags & STATE_MASK {
+        1 => State::CharacterLobby,
+        2 => State::Ingame,
+        _ => State::Invalid,
+    }
+}
+
 pub struct GameState {
     state: Mutex<Snapshot>,
+    fast_flags: AtomicU8,
     listeners: Mutex<Vec<Listener>>,
     runtime: Mutex<Option<Runtime>>,
 }
@@ -27,12 +53,41 @@ impl Default for GameState {
                 account_name: None,
                 account_id: None,
             }),
+            fast_flags: AtomicU8::new(0),
             listeners: Mutex::new(vec![]),
             runtime: Mutex::new(None),
         }
     }
 }
 impl GameState {
+    #[inline]
+    fn sync_flags(&self, snap: &Snapshot) {
+        let mut bits = encode_state(snap.state);
+        if snap.loading {
+            bits |= FLAG_LOADING;
+        }
+        if snap.is_tba {
+            bits |= FLAG_TBA;
+        }
+        self.fast_flags.store(bits, Ordering::Release);
+    }
+    #[inline]
+    pub fn state(&self) -> State {
+        decode_state(self.fast_flags.load(Ordering::Acquire))
+    }
+    #[inline]
+    pub fn is_loading(&self) -> bool {
+        (self.fast_flags.load(Ordering::Acquire) & FLAG_LOADING) != 0
+    }
+    #[inline]
+    pub fn is_ingame_ready(&self) -> bool {
+        let bits = self.fast_flags.load(Ordering::Acquire);
+        (bits & STATE_MASK) == 2 && (bits & FLAG_LOADING) == 0
+    }
+    #[inline]
+    pub fn is_tba(&self) -> bool {
+        (self.fast_flags.load(Ordering::Acquire) & FLAG_TBA) != 0
+    }
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().clone()
     }
@@ -70,7 +125,11 @@ impl GameState {
             State::Ingame => self.emit(vec![Event::LeaveGame], now, dispatch),
             _ => {}
         }
-        self.state.lock().unwrap().state = state;
+        {
+            let mut snap = self.state.lock().unwrap();
+            snap.state = state;
+            self.sync_flags(&snap);
+        }
         match state {
             State::CharacterLobby => self.emit(vec![Event::EnterCharacterLobby], now, dispatch),
             State::Ingame => self.emit(vec![Event::EnterGame], now, dispatch),
@@ -82,6 +141,7 @@ impl GameState {
             let mut state = self.state.lock().unwrap();
             let changed = state.loading != value;
             state.loading = value;
+            self.sync_flags(&state);
             changed
         };
         if changed {
@@ -140,7 +200,9 @@ impl GameState {
                     "S_GET_USER_LIST" => service.set_state(State::CharacterLobby, now, dispatch),
                     "S_RETURN_TO_LOBBY" => {
                         service.set_state(State::CharacterLobby, now, dispatch);
-                        service.state.lock().unwrap().is_tba = false;
+                        let mut snap = service.state.lock().unwrap();
+                        snap.is_tba = false;
+                        service.sync_flags(&snap);
                     }
                     "S_LOGIN" => {
                         service.loading(true, now, dispatch);
@@ -149,8 +211,16 @@ impl GameState {
                     "S_LOAD_TOPO" => service.loading(true, now, dispatch),
                     "S_SPAWN_ME" => service.loading(false, now, dispatch),
                     "S_EXIT" => service.set_state(State::Invalid, now, dispatch),
-                    "S_SELECT_USER" => service.state.lock().unwrap().is_tba = false,
-                    "S_TBA_SELECT_USER" => service.state.lock().unwrap().is_tba = true,
+                    "S_SELECT_USER" => {
+                        let mut snap = service.state.lock().unwrap();
+                        snap.is_tba = false;
+                        service.sync_flags(&snap);
+                    }
+                    "S_TBA_SELECT_USER" => {
+                        let mut snap = service.state.lock().unwrap();
+                        snap.is_tba = true;
+                        service.sync_flags(&snap);
+                    }
                     _ => {}
                 }
                 None
@@ -158,7 +228,7 @@ impl GameState {
         }
         if dispatch.opcode_for_name("C_LOGIN_ARBITER").is_some() {
             let service = game.clone();
-            runtime.hook_parsed(
+            runtime.hook_parsed_readonly(
                 owner,
                 dispatch,
                 "C_LOGIN_ARBITER",
@@ -172,7 +242,7 @@ impl GameState {
                     if let Some(FieldValue::String(value)) = event.get("name") {
                         state.account_name = Some(value.clone());
                     }
-                    ParsedHookOutcome::Pass
+                    None
                 },
             )?;
         }
@@ -183,7 +253,7 @@ impl GameState {
             } else {
                 2
             };
-            runtime.hook_parsed(
+            runtime.hook_parsed_readonly(
                 owner,
                 dispatch,
                 "S_LOGIN_ACCOUNT_INFO",
@@ -193,7 +263,7 @@ impl GameState {
                     if let Some(FieldValue::UInt64(value)) = event.get("accountId") {
                         service.state.lock().unwrap().account_id = Some(*value);
                     }
-                    ParsedHookOutcome::Pass
+                    None
                 },
             )?;
         }

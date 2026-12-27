@@ -36,10 +36,10 @@ impl View {
         self.skills.all = Rc::new(cooldowns::skills_for_class(t).into_iter().map(|s| Row { name: s.short_name().to_owned().into(), icon: s.icon.clone().into(), what: Dragged::Skill(s) }).collect());
         let mut items: Vec<_> = t.db.items.values().filter(|item| item.cooldown > 0).collect();
         items.sort_by_key(|item| item.id);
-        self.items.all = Rc::new(items.into_iter().map(|item| Row { what: Dragged::Item(item.id), name: item.name.clone().into(), icon: item.icon.clone().into() }).collect());
-        let mut effects: Vec<_> = t.db.abnormalities.values().collect();
+        self.items.all = Rc::new(items.into_iter().map(|item| Row { what: Dragged::Item(item.id), name: item.name.to_owned().into(), icon: item.icon.to_owned().into() }).collect());
+        let mut effects: Vec<_> = t.db.abnormalities.values_ref().collect();
         effects.sort_by_key(|effect| effect.id);
-        self.effects.all = Rc::new(effects.into_iter().map(|a| Row { what: Dragged::Effect(a.id), name: a.name.clone().into(), icon: a.icon.clone().into() }).collect());
+        self.effects.all = Rc::new(effects.into_iter().map(|a| Row { what: Dragged::Effect(a.id), name: a.name.to_owned().into(), icon: a.icon.to_owned().into() }).collect());
         self.search(cx);
     }
 }

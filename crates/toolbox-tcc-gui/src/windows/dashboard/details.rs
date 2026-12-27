@@ -40,7 +40,7 @@ impl View {
                 .child(div().absolute().top(u(5.)).right(u(5.)).child(icon_button("merged", "OpenLink", 25., theme::WHITE).tip("Open merged inventory")
                     .on_click(act(|t| t.ui(UiAction::Show(WindowId::MergedInventory)))))))
             .child(scroll("bag", &self.bag, div().flex().flex_wrap().content_start().px(u(6.)).children(items.into_iter().map(|item| {
-                let name = t.db.item(item.id).map_or_else(|| format!("Unknown item ({})", item.id), |i| i.name.clone());
+                let name = t.db.item(item.id).map_or_else(|| format!("Unknown item ({})", item.id), |i| i.name.to_owned());
                 slot(("item", item.id as usize), &t.db, item.id, item.amount as i64, grade(&t.db, item.id)).tip(name)
             }))).flex_1())
             .child(super::pieces::search(search.clone()));
@@ -68,7 +68,7 @@ fn legion(c: &Character) -> [Div; 3] {
     [line("Credits", g.credits, GuardianInfo::MAX_CREDITS, color), line("Claimed quests", g.claimed, GuardianInfo::MAX_DAILIES, color), line("Cleared quests", g.cleared, GuardianInfo::MAX_DAILIES, color)]
 }
 fn saved_buff(t: &Tcc, at: usize, buff: &SavedBuff) -> Option<AnyElement> {
-    let effect = t.db.abnormality(buff.id)?.clone();
+    let effect = t.db.abnormality(buff.id)?;
     let color = theme::abnormality(effect.kind);
     let endless = buff.duration >= i32::MAX as u32;
     Some(div().id(("buff", at)).relative().flex_none().size(u(40.)).m(u(3.)).mb(u(12.)).rounded(u(3.)).border(ua(1.5)).border_color(color)

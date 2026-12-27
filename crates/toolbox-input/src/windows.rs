@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
     thread::{self, JoinHandle},
@@ -16,10 +16,60 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 const MARKER: usize = 0x54425253;
+struct PhysicalKeys([AtomicU64; 4]);
+impl PhysicalKeys {
+    fn new() -> Self {
+        Self([
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+            AtomicU64::new(0),
+        ])
+    }
+    #[inline]
+    fn get(&self, code: u16) -> bool {
+        if code >= 256 {
+            return false;
+        }
+        let word = (code >> 6) as usize;
+        let bit = 1u64 << (code & 63);
+        (self.0[word].load(Ordering::Acquire) & bit) != 0
+    }
+    #[inline]
+    fn set(&self, code: u16, down: bool) -> bool {
+        if code >= 256 {
+            return false;
+        }
+        let word = (code >> 6) as usize;
+        let bit = 1u64 << (code & 63);
+        let prev = if down {
+            self.0[word].fetch_or(bit, Ordering::AcqRel)
+        } else {
+            self.0[word].fetch_and(!bit, Ordering::AcqRel)
+        };
+        (prev & bit) != 0
+    }
+    #[inline]
+    fn modifiers(&self) -> u8 {
+        let w0 = self.0[0].load(Ordering::Acquire);
+        let w2 = self.0[2].load(Ordering::Acquire);
+        let mut m = 0u8;
+        if (w0 & (1u64 << 16)) != 0 || (w2 & ((1u64 << 32) | (1u64 << 33))) != 0 {
+            m |= SHIFT;
+        }
+        if (w0 & (1u64 << 17)) != 0 || (w2 & ((1u64 << 34) | (1u64 << 35))) != 0 {
+            m |= CTRL;
+        }
+        if (w0 & (1u64 << 18)) != 0 || (w2 & ((1u64 << 36) | (1u64 << 37))) != 0 {
+            m |= ALT;
+        }
+        m
+    }
+}
 struct Shared {
     pid: u32,
     closed: AtomicBool,
-    physical: Mutex<[bool; 256]>,
+    physical: PhysicalKeys,
     owned: Mutex<BTreeMap<u16, Key>>,
     delivery: Mutex<()>,
     global_control: Mutex<Option<Binding>>,
@@ -38,31 +88,13 @@ fn focus(pid: u32) -> bool {
     };
     pid != 0 && foreground == pid
 }
-fn modifiers(keys: &[bool; 256]) -> u8 {
-    let mut modifiers = 0;
-    if keys[16] || keys[160] || keys[161] {
-        modifiers |= SHIFT;
-    }
-    if keys[17] || keys[162] || keys[163] {
-        modifiers |= CTRL;
-    }
-    if keys[18] || keys[164] || keys[165] {
-        modifiers |= ALT;
-    }
-    modifiers
-}
 fn deliver(shared: &Shared, code: u16, down: bool) {
     if shared.closed.load(Ordering::Acquire) {
         return;
     }
-    let (modifiers, repeat) = {
-        let mut keys = shared.physical.lock().unwrap();
-        let repeat = code < 256 && keys[usize::from(code)] && down;
-        if code < 256 {
-            keys[usize::from(code)] = down;
-        }
-        (modifiers(&keys), repeat)
-    };
+    let prev_down = shared.physical.set(code, down);
+    let repeat = prev_down && down;
+    let modifiers = shared.physical.modifiers();
     let focused = focus(shared.pid);
     let event = Event {
         code,
@@ -76,7 +108,7 @@ fn deliver(shared: &Shared, code: u16, down: bool) {
             chat.key(&event);
         }
     }
-    if !observes(&event, shared.global_control.lock().unwrap().as_ref()) {
+    if !focused && !observes(&event, shared.global_control.lock().unwrap().as_ref()) {
         return;
     }
     // Timestamp before the wake, so events drained together retain their spacing.
@@ -245,22 +277,41 @@ struct SessionImpl {
 }
 impl Shared {
     fn emit(&self, strokes: &[Stroke]) -> Result<()> {
-        let strokes: Vec<_> = strokes
-            .iter()
-            .filter(|stroke| stroke.down || stroke.key.code < 256)
-            .cloned()
-            .collect();
-        let inputs: Vec<_> = strokes.iter().map(encode).collect();
+        let mut stack_inputs: [INPUT; 12] = unsafe { std::mem::zeroed() };
+        let mut heap_inputs: Vec<INPUT> = Vec::new();
+        let mut count = 0usize;
+        for stroke in strokes.iter().filter(|s| s.down || s.key.code < 256) {
+            let input = encode(stroke);
+            if count < stack_inputs.len() && heap_inputs.is_empty() {
+                stack_inputs[count] = input;
+            } else {
+                if heap_inputs.is_empty() {
+                    heap_inputs.reserve(strokes.len());
+                    heap_inputs.extend_from_slice(&stack_inputs[..count]);
+                }
+                heap_inputs.push(input);
+            }
+            count += 1;
+        }
+        let inputs_slice: &[INPUT] = if heap_inputs.is_empty() {
+            &stack_inputs[..count]
+        } else {
+            &heap_inputs
+        };
         let sent = unsafe {
             SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
+                inputs_slice.len() as u32,
+                inputs_slice.as_ptr(),
                 std::mem::size_of::<INPUT>() as i32,
             )
         } as usize;
         {
             let mut owned = self.owned.lock().unwrap();
-            for stroke in strokes.iter().take(sent) {
+            for stroke in strokes
+                .iter()
+                .filter(|s| s.down || s.key.code < 256)
+                .take(sent)
+            {
                 if stroke.down && stroke.key.code < 256 {
                     owned.insert(stroke.key.code, stroke.key.clone());
                 } else {
@@ -269,7 +320,7 @@ impl Shared {
             }
         }
         ensure!(
-            sent == inputs.len(),
+            sent == inputs_slice.len(),
             "Sending native input failed: {}",
             std::io::Error::last_os_error()
         );
@@ -281,10 +332,9 @@ impl Shared {
     }
     fn release_locked(&self) {
         let keys = std::mem::take(&mut *self.owned.lock().unwrap());
-        let physical = *self.physical.lock().unwrap();
         let up: Vec<_> = keys
             .into_values()
-            .filter(|key| !physical[usize::from(key.code)])
+            .filter(|key| !self.physical.get(key.code))
             .map(|key| Stroke { key, down: false })
             .collect();
         if !up.is_empty() {
@@ -296,7 +346,7 @@ impl Shared {
         if self.closed.load(Ordering::Acquire) || !focus(self.pid) {
             return Ok(false);
         }
-        let mask = modifiers(&self.physical.lock().unwrap());
+        let mask = self.physical.modifiers();
         if let Err(error) = self.emit(&chord(binding, gesture, mask)) {
             self.release_locked();
             return Err(error);
@@ -321,7 +371,7 @@ impl Session for SessionImpl {
         self.shared.send(binding, gesture)
     }
     fn physical_down(&self, key: u16) -> bool {
-        key < 256 && self.shared.physical.lock().unwrap()[usize::from(key)]
+        self.shared.physical.get(key)
     }
     fn focused(&self) -> bool {
         focus(self.shared.pid)
@@ -364,7 +414,7 @@ pub(super) fn open(pid: u32, wake: WakeSlot) -> Result<Arc<dyn Session>> {
     let shared = Arc::new(Shared {
         pid,
         closed: AtomicBool::new(false),
-        physical: Mutex::new([false; 256]),
+        physical: PhysicalKeys::new(),
         owned: Mutex::new(BTreeMap::new()),
         delivery: Mutex::new(()),
         global_control: Mutex::new(None),
@@ -401,11 +451,10 @@ pub(super) fn open(pid: u32, wake: WakeSlot) -> Result<Arc<dyn Session>> {
                 let _ = ready.send(Err(std::io::Error::last_os_error().to_string()));
                 return;
             }
-            {
-                let mut keys = context.physical.lock().unwrap();
-                for code in 0..256 {
-                    keys[code] = unsafe { GetAsyncKeyState(code as i32) } < 0;
-                }
+            for code in 0..256u16 {
+                context
+                    .physical
+                    .set(code, unsafe { GetAsyncKeyState(i32::from(code)) } < 0);
             }
             CONTEXT.with(|slot| *slot.borrow_mut() = Some(Context { shared: context }));
             let id = unsafe { GetCurrentThreadId() };

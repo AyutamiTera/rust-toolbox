@@ -60,7 +60,7 @@ pub(crate) fn install(
             ..Default::default()
         },
         move |_, _| {
-            if game.snapshot().state == toolbox_plugin::game::State::Ingame {
+            if game.state() == toolbox_plugin::game::State::Ingame {
                 state.stop(true);
                 if let Err(error) = state.load(None) {
                     state.error(error);
@@ -166,7 +166,7 @@ pub(crate) fn install(
                         })
                     }
                     "S_ACTION_STAGE" => {
-                        if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat()) {
+                        if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat_header()) {
                             if !state.is_me(reader.read_u64(f_gid).unwrap_or(0)) {
                                 return None;
                             }
@@ -178,7 +178,7 @@ pub(crate) fn install(
                     }
                     _ => {
                         if let (Some(f_skill), Some(f_cd), Some(reader)) =
-                            (f_skill, f_cooldown, view.flat())
+                            (f_skill, f_cooldown, view.flat_header())
                         {
                             let skill_id = match reader.read_field(f_skill) {
                                 Some(toolbox_plugin::FieldValue::SkillId(s))

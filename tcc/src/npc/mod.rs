@@ -229,7 +229,7 @@ fn on_effect(t: &mut Tcc, p: &Packet) {
     if t.game.is_me(target) { return; }
     let index = at(t, target);
     if index.is_none() && t.game.nearby_players.contains_key(&target) { return; }
-    let Some(known) = t.db.abnormality(id).filter(|ab| ab.can_show()).cloned() else { return };
+    let Some(known) = t.db.abnormality(id).filter(|ab| ab.can_show()) else { return };
     let (duration, stacks, now) = (p.i64("duration").clamp(0, u32::MAX as i64) as u32, p.i32("stacks"), t.now);
     let endless = duration >= ENDLESS_MS;
     let abnormality = if known.infinity == endless { known } else { Arc::new(Abnormality { infinity: endless, ..(*known).clone() }) };

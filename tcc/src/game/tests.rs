@@ -155,7 +155,7 @@ fn dungeon_runs_and_credits_belong_to_the_current_character() {
     let dungeon = |id, base, reset_mode| db::Dungeon {
         id, name: "D".into(), short_name: "D".into(), cost: 100, reset_mode, max_base_runs: base, item_level: 0, show: true,
         doubles_on_elite: true, index: 0, icon: String::new(), has_def: true };
-    db::edit(&mut t, |db| db.dungeons = [(1, dungeon(1, 2, ResetMode::Daily)), (2, dungeon(2, 1, ResetMode::Weekly))].into());
+    db::edit(&mut t, |db| db.dungeons = db::CowTable::new([(1, dungeon(1, 2, ResetMode::Daily)), (2, dungeon(2, 1, ResetMode::Weekly))].into()));
     send(&mut t, "S_ACCOUNT_PACKAGE_LIST", [("accountBenefits", V::Array(vec![row([("packageId", V::UInt32(433))])]))]);
     user_list(&mut t);
     log_in_as(&mut t, 1, "First", 10105);

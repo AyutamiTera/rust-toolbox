@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -19,7 +19,7 @@ use std::{
         Arc, Mutex, Weak,
     },
 };
-use toolbox_plugin::{Dispatch, FieldValue as F, HookFilter, HookOptions, RawHookOutcome};
+use toolbox_plugin::{Dispatch, FastHashMap as HashMap, FastHashSet as HashSet, FieldValue as F, HookFilter, HookOptions, RawHookOutcome};
 pub(super) type Packet = BTreeMap<toolbox_plugin::Name, F>;
 pub(super) type Cached = Arc<Mutex<Packet>>;
 pub(super) struct DataIndex {
@@ -54,7 +54,7 @@ fn collect_u64_set(value: &Value) -> HashSet<u64> {
 }
 impl DataIndex {
     fn build(misc: &Value, abnormal: &Value, spawns: &Value) -> Self {
-        let mut replace_abn_ids = HashMap::new();
+        let mut replace_abn_ids = HashMap::default();
         let mut replace_abn_has_non_u64 = false;
         if let Some(map) = abnormal["ReplaceAbnIds"].as_object() {
             for (k, v) in map {
@@ -68,7 +68,7 @@ impl DataIndex {
                 }
             }
         }
-        let mut invisible_npcs = HashMap::new();
+        let mut invisible_npcs = HashMap::default();
         if let Some(map) = misc["InvisibleNpcs"].as_object() {
             for (k, v) in map {
                 if let Ok(zone) = k.parse::<u64>() {
@@ -563,7 +563,7 @@ impl Engine {
         if orders.is_empty() && !news {
             return Ok(());
         }
-        let in_game = self.game.snapshot().state == toolbox_plugin::game::State::Ingame;
+        let in_game = self.game.state() == toolbox_plugin::game::State::Ingame;
         let mut result = Ok(());
         let commands = orders.into_iter().filter_map(|order| serde_json::from_value::<Order>(order).ok()?.command);
         for command in commands.filter(|_| in_game) {

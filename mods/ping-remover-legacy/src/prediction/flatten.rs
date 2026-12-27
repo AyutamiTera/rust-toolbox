@@ -114,7 +114,7 @@ impl Flatten {
                     return Ok(None);
                 }
                 let confirmed = state.state.lock().unwrap().confirmed_speed.clone();
-                let skill_id = if let Some(r) = view.flat() {
+                let skill_id = if let Some(r) = view.flat_header() {
                     if !f_st_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -166,7 +166,7 @@ impl Flatten {
                 if host.kernel.library.job() != 3 {
                     return Ok(None);
                 }
-                let (stage_num, skill, action_id) = if let Some(r) = view.flat() {
+                let (stage_num, skill, action_id) = if let Some(r) = view.flat_header() {
                     if !f_st_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -252,7 +252,7 @@ impl Flatten {
                 {
                     return Ok(None);
                 }
-                let (end_id, end_type) = if let Some(r) = view.flat() {
+                let (end_id, end_type) = if let Some(r) = view.flat_header() {
                     if !f_ae_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))

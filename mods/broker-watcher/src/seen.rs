@@ -8,7 +8,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 pub const MAX_SEEN_ENTRIES: usize = 10_000;
@@ -29,7 +29,7 @@ pub struct SeenStore {
     inner: Arc<Mutex<SeenInner>>,
 }
 
-static ROOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<SeenInner>>>>> = OnceLock::new();
+static ROOTS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<SeenInner>>>>> = OnceLock::new();
 
 impl SeenStore {
     pub fn open(mod_dir: &Path, now_ms: u64) -> Result<Self> {
@@ -37,10 +37,9 @@ impl SeenStore {
         let state_file = mod_dir.join("state.json");
         let roots = ROOTS.get_or_init(|| Mutex::new(HashMap::new()));
         let mut map = roots.lock().unwrap();
-        if let Some(shared) = map.get(&canonical) {
-            return Ok(Self {
-                inner: Arc::clone(shared),
-            });
+        map.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(shared) = map.get(&canonical).and_then(Weak::upgrade) {
+            return Ok(Self { inner: shared });
         }
 
         let mut entries = IndexMap::new();
@@ -61,7 +60,7 @@ impl SeenStore {
             path: state_file,
             entries,
         }));
-        map.insert(canonical, Arc::clone(&inner));
+        map.insert(canonical, Arc::downgrade(&inner));
         Ok(Self { inner })
     }
 

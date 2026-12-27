@@ -1,14 +1,14 @@
 //! Made-up enemies for pictures. A name can ask for several things: `rage`, `timer`, `field`, `small`, `many`, `towers`, `leaving`, `dragons`.
 use crate::windows::buffs::scene::effect;
 use std::sync::Arc;
-use toolbox_tcc::{db::Monster, game::GuildLogo, npc::Npc, AggroCircle, Class, HarrowholdPhase, ShieldStatus, Species, Tcc};
+use toolbox_tcc::{db::MonsterRef, game::GuildLogo, npc::Npc, AggroCircle, Class, HarrowholdPhase, ShieldStatus, Species, Tcc};
 
 pub fn fill(t: &mut Tcc, name: &str) {
     let now = t.now;
     t.game.nearby_players.insert(500, ("Lancelot".into(), Class::Lancer));
     let enemy = |entity: u64, zone: u32, template: u32, name: &str, species: Species, is_boss: bool, max_hp: i64, part: f64| {
-        let monster = Monster { zone, template, name: name.into(), max_hp, is_boss, is_hidden: false, species };
-        let mut npc = Npc::new(entity, zone, template, Some(&monster), is_boss, true, false);
+        let monster = MonsterRef { zone, template, name, max_hp, is_boss, is_hidden: false, species };
+        let mut npc = Npc::new(entity, zone, template, Some(monster), is_boss, true, false);
         npc.hp = max_hp as f64 * part;
         npc.next_enrage = (npc.percentage() - npc.pattern.percentage * 0.6).max(0.);
         npc

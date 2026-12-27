@@ -1,7 +1,7 @@
 use super::{integer, skill};
 use toolbox_plugin::game_model::Packet;
-use std::collections::{HashMap, VecDeque};
-use toolbox_plugin::{FieldValue as F, ParsedHookOutcome as P};
+use std::collections::VecDeque;
+use toolbox_plugin::{FastHashMap as HashMap, FieldValue as F, ParsedHookOutcome as P};
 
 const MAX_TRACKED: usize = 2048;
 const MAX_SAMPLES: usize = 10;

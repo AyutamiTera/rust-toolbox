@@ -2,13 +2,14 @@ use crate::{parse_hotkey, DEFAULT_KEY, ID};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::hash_map::Entry,
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
+use toolbox_plugin::FastHashMap as HashMap;
 use toolbox_input::{self as input, Binding, Gesture, Session};
 use toolbox_plugin::{
     chat::Chat,
@@ -96,7 +97,7 @@ impl ArcanePulseCharge {
         }
         if next_enabled != prev_enabled {
             if next_enabled {
-                if self.game.snapshot().state == GameStateKind::Ingame {
+                if self.game.state() == GameStateKind::Ingame {
                     self.enter_game(dispatch)?;
                 }
             } else {
@@ -141,7 +142,7 @@ impl ArcanePulseCharge {
             let mut state = self.state.lock().unwrap();
             if state.destroyed
                 || !self.enabled.load(Ordering::Acquire)
-                || self.game.snapshot().state != GameStateKind::Ingame
+                || self.game.state() != GameStateKind::Ingame
                 || !self.is_sorcerer.load(Ordering::Acquire)
             {
                 false
@@ -438,7 +439,7 @@ impl ArcanePulseCharge {
                 self.last_settings_rev
                     .store(self.settings.revision(), Ordering::Release);
                 if next {
-                    if self.game.snapshot().state == GameStateKind::Ingame {
+                    if self.game.state() == GameStateKind::Ingame {
                         self.enter_game(dispatch)?;
                     }
                 } else {
@@ -511,7 +512,7 @@ pub fn install(
             press_timer: None,
             release_timer: None,
             release_after_end: None,
-            emulated_skills: HashMap::new(),
+            emulated_skills: HashMap::default(),
             destroyed: false,
         }),
         runtime: runtime.clone(),
@@ -551,7 +552,7 @@ pub fn install(
     runtime.on(owner, "game.me.change_template", false, move |_, dispatch, _| {
         if let Some(this) = weak.upgrade() {
             let sorc = this.refresh_class();
-            if sorc && this.enabled.load(Ordering::Acquire) && this.game.snapshot().state == GameStateKind::Ingame {
+            if sorc && this.enabled.load(Ordering::Acquire) && this.game.state() == GameStateKind::Ingame {
                 this.start_input(dispatch)?;
             } else if !sorc {
                 this.cancel_release();
@@ -573,7 +574,7 @@ pub fn install(
         },
         move |dispatch, _| {
             if let Some(this) = weak.upgrade() {
-                if this.game.snapshot().state == GameStateKind::Ingame {
+                if this.game.state() == GameStateKind::Ingame {
                     this.cancel_release();
                     this.stop_input();
                     this.state.lock().unwrap().emulated_skills.clear();
@@ -591,7 +592,7 @@ pub fn install(
     let weak = Arc::downgrade(&this);
     runtime.timer(owner, 1000, None, move |_, dispatch, _| {
         if let Some(this) = weak.upgrade() {
-            if this.game.snapshot().state == GameStateKind::Ingame {
+            if this.game.state() == GameStateKind::Ingame {
                 this.enter_game(dispatch)?;
             }
         }
@@ -631,7 +632,7 @@ pub fn install(
                 return None;
             }
             if let (Some(f_gid), Some(f_skill), Some(f_stage), Some(reader)) =
-                (f_stage_gid, f_stage_skill, f_stage_num, view.flat())
+                (f_stage_gid, f_stage_skill, f_stage_num, view.flat_header())
             {
                 if let (Some(gid), Some(skill), Some(stage)) = (
                     reader.read_u64(f_gid),
@@ -674,7 +675,7 @@ pub fn install(
                 return None;
             }
             if let (Some(f_gid), Some(f_skill), Some(reader)) =
-                (f_end_gid, f_end_skill, view.flat())
+                (f_end_gid, f_end_skill, view.flat_header())
             {
                 if let (Some(gid), Some(skill)) =
                     (reader.read_u64(f_gid), reader.read_skill(f_skill))
@@ -718,7 +719,7 @@ pub fn install(
                 return None;
             }
             if let (Some(f_press), Some(f_skill), Some(reader)) =
-                (f_press_flag, f_press_skill, view.flat())
+                (f_press_flag, f_press_skill, view.flat_header())
             {
                 if let (Some(press), Some(skill)) =
                     (reader.read_bool(f_press), reader.read_skill(f_skill))
@@ -761,7 +762,7 @@ pub fn install(
                 if !this.enabled.load(Ordering::Acquire) {
                     return None;
                 }
-                if let (Some(f_skill), Some(reader)) = (f_skill, view.flat()) {
+                if let (Some(f_skill), Some(reader)) = (f_skill, view.flat_header()) {
                     if let Some(skill) = reader.read_skill(f_skill) {
                         if skill.id / 10_000 == SKILL_ID {
                             this.cancel_release();

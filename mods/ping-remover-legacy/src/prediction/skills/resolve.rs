@@ -4,7 +4,7 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use toolbox_core::FastHashSet as HashSet;
 #[derive(Clone, Debug, Default)]
 pub struct PlanFlags {
     entries: [(&'static str, bool); 6],
@@ -124,7 +124,7 @@ impl Visited {
             self.inline[self.len] = value;
             self.len += 1;
         } else {
-            self.overflow.get_or_insert_with(HashSet::new).insert(value);
+            self.overflow.get_or_insert_with(HashSet::default).insert(value);
         }
     }
 }

@@ -379,7 +379,7 @@ impl Entry {
                 if host.kernel.library.job() != 1 {
                     return Ok(None);
                 }
-                let w = if let (Some(f), Some(r)) = (f_pl_w, view.flat()) {
+                let w = if let (Some(f), Some(r)) = (f_pl_w, view.flat_header()) {
                     r.read_f64(f).unwrap_or(f64::NAN)
                 } else {
                     let ver = view.version();

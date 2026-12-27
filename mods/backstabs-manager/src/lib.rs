@@ -11,7 +11,7 @@ use toolbox_plugin::{
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
     query::{Request, Ticket},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    Dispatch, FieldValue, HookOptions,
 };
 
 fn install(
@@ -101,7 +101,7 @@ fn install(
         }
         Ok(())
     }));
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "C_START_TARGETED_SKILL",
@@ -110,7 +110,15 @@ fn install(
             order: -105.0,
             ..Default::default()
         },
-        move |dispatch, event, _, _| {
+        move |dispatch, view, _, _| {
+            if let Some(skill) = view.flat_header().and_then(|h| h.skill("skill")) {
+                if !skills.lock().unwrap().contains(&skill.id) {
+                    return None;
+                }
+            }
+            let Ok(event) = view.parsed(dispatch) else {
+                return None;
+            };
             let target = event
                 .get("targets")
                 .and_then(|value| {
@@ -139,9 +147,9 @@ fn install(
                     Some(4),
                     &BTreeMap::from([("skill".into(), skill.unwrap().clone())]),
                 );
-                ParsedHookOutcome::Silenced
+                Some(false)
             } else {
-                ParsedHookOutcome::Pass
+                None
             }
         },
     )?;

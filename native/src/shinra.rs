@@ -614,11 +614,12 @@ impl Registry {
     fn catalog(&self, root: &Path, region: &str) -> Result<Arc<Catalog>> {
         let key = root.join(region);
         let mut caches = self.catalogs.lock().unwrap();
+        caches.retain(|_, weak| weak.strong_count() > 0);
         if let Some(value) = caches.get(&key).and_then(Weak::upgrade) {
             return Ok(value);
         }
         let value = Arc::new(Catalog::load_region(root, region)?);
-        crate::compact_heap();
+        crate::reclaim_memory();
         #[cfg(feature="memory-profile")]
         crate::memory_profile::register(&value);
         caches.insert(key, Arc::downgrade(&value));
@@ -1196,6 +1197,12 @@ pub(crate) fn install(
             cleanup_registry.glyphs.lock().unwrap().remove(&id);
             cleanup_registry.pids.lock().unwrap().remove(&id);
             cleanup_registry.summary_cache.lock().unwrap().remove(&id);
+            cleanup_registry.evaluators.lock().unwrap().remove(&id);
+            cleanup_registry
+                .catalogs
+                .lock()
+                .unwrap()
+                .retain(|_, weak| weak.strong_count() > 0);
             cleanup_registry.prefs_seq.fetch_add(1, Ordering::Release);
             cleanup_registry
                 .presence_config_seq

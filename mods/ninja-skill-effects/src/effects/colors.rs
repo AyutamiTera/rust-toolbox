@@ -320,6 +320,7 @@ pub fn build(
     let (mut effects, mut parts) = (vec![], vec![]);
     let mut offset = 0;
     let mut extra_bytes: Option<Vec<u8>> = None;
+    let flame_data = super::flame::load();
     let rows = spec
         .effects
         .iter()
@@ -360,10 +361,10 @@ pub fn build(
             .with_context(|| format!("Bad asset range for {}", row.logical))?;
         // Burning Heart's flames and the layers the palette's tint gets wrong (native additions,
         // `flame`); the palette colors for everything else.
-        let part = match super::flame::recolor(&row.logical, first, asset, hex) {
+        let part = match super::flame::recolor_with(&flame_data, &row.logical, first, asset, hex) {
             None => {
                 let mut image = tint_image(asset, entry, hex)?;
-                if let Some(Err(error)) = super::flame::layers(&row.logical, asset, &mut image, hex) {
+                if let Some(Err(error)) = super::flame::layers_with(&flame_data, &row.logical, asset, &mut image, hex) {
                     log(format!("The corrected layers in {} use the palette colors: {error:#}.", row.logical));
                     image = tint_image(asset, entry, hex)?;
                 }

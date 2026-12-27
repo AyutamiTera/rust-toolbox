@@ -2,9 +2,10 @@
 //! They are only kept in memory.
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::VecDeque,
     time::{SystemTime, UNIX_EPOCH},
 };
+use toolbox_plugin::FastHashMap as HashMap;
 
 /// The most messages, for one translation and altogether.
 pub const MOST: usize = 2000;
@@ -56,7 +57,7 @@ pub fn now() -> u64 {
 }
 #[derive(Default)]
 pub struct Context {
-    channels: HashMap<String, Vec<Entry>>,
+    channels: HashMap<String, VecDeque<Entry>>,
     next: u64,
     receive: usize,
     send: usize,
@@ -72,7 +73,7 @@ impl Context {
         if sending { self.send } else { self.receive }
     }
     pub fn total(&self) -> usize {
-        self.channels.values().map(Vec::len).sum()
+        self.channels.values().map(VecDeque::len).sum()
     }
     /// Takes over the settings.
     pub fn configure(&mut self, settings: &Value) {
@@ -92,7 +93,7 @@ impl Context {
             let oldest = self.channels.iter().min_by_key(|(_, list)| list[0].order).map(|(key, _)| key.clone());
             let Some(key) = oldest else { break };
             let list = self.channels.get_mut(&key).expect("It was just found");
-            list.remove(0);
+            list.pop_front();
             if list.is_empty() {
                 self.channels.remove(&key);
             }
@@ -108,7 +109,7 @@ impl Context {
         }
         self.next += 1;
         let original = original.map(str::trim).filter(|original| !original.is_empty() && *original != message);
-        self.channels.entry(channel.into()).or_default().push(Entry {
+        self.channels.entry(channel.into()).or_default().push_back(Entry {
             name: if name.is_empty() { "Unknown" } else { name }.into(),
             message: message.into(),
             original: original.map(str::to_owned),
@@ -122,7 +123,8 @@ impl Context {
     /// What a translation in this channel gets to see, oldest first.
     pub fn of(&self, channel: Option<&str>, sending: bool) -> Vec<Entry> {
         let Some(list) = channel.and_then(|channel| self.channels.get(channel)) else { return vec![] };
-        let mut entries = list[list.len().saturating_sub(self.limit(sending))..].to_vec();
+        let start = list.len().saturating_sub(self.limit(sending));
+        let mut entries: Vec<Entry> = list.range(start..).cloned().collect();
         if !self.originals {
             entries.iter_mut().for_each(|entry| entry.original = None);
         }

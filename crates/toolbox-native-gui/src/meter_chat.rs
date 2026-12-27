@@ -23,14 +23,24 @@ pub struct Chat {
     text_dragging: bool,
     focus: gpui::FocusHandle,
 }
+#[derive(Default)]
+struct OpenChats(Vec<gpui::WindowHandle<Chat>>);
+impl gpui::Global for OpenChats {}
+
 impl Chat {
+    pub fn close(cx: &mut gpui::App) {
+        let handles = std::mem::take(&mut cx.default_global::<OpenChats>().0);
+        for handle in handles {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     pub fn open(
         controller: Arc<Mutex<Controller>>,
         id: u64,
         cx: &mut gpui::App,
     ) -> anyhow::Result<()> {
         let preferences = controller.lock().unwrap().meter_preferences_shared()?;
-        cx.open_window(
+        let handle = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -91,6 +101,7 @@ impl Chat {
                 })
             },
         )?;
+        cx.default_global::<OpenChats>().0.push(handle);
         Ok(())
     }
     fn select(&mut self, id: u64, control: bool, shift: bool, cx: &mut Context<Self>) {

@@ -11,14 +11,11 @@ use toolbox_plugin::{
 };
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex,
 };
-use toolbox_plugin::{Dispatch, HookFilter, HookOptions};
+use toolbox_plugin::{Dispatch, FastHashMap as HashMap, FastHashSet as HashSet, HookFilter, HookOptions};
 
 const REFRESH_BEFORE_MS: u64 = 5_000;
 const CONFIRMATION_WAIT_MS: u64 = 5_000;
@@ -132,7 +129,7 @@ impl AutoWine {
         state.retry_at = 0;
         state.location = None;
         state.heading = json!(0);
-        state.loading = self.game.snapshot().loading;
+        state.loading = self.game.is_loading();
     }
     fn begin_loading(&self) {
         self.stop_timer();
@@ -172,15 +169,15 @@ impl AutoWine {
     }
     fn reconsider(self: &Arc<Self>, dispatch: &mut Dispatch) -> Result<()> {
         self.stop_timer();
-        let game = self.game.snapshot();
+        if !self.game.is_ingame_ready() {
+            return Ok(());
+        }
         let me = self.model.me.snapshot();
         let wine = {
             let state = self.state.lock().unwrap();
             if state.destroyed
                 || !self.settings.enabled("enabled")
-                || game.state != GameStateKind::Ingame
                 || state.loading
-                || game.loading
                 || !(me["status"] == 1 || (state.mystic && state.boss_fight))
                 || me["alive"] != true
                 || toolbox_plugin::settings::truthy(&me["mountId"])
@@ -342,7 +339,7 @@ impl AutoWine {
         }
         if name != "S_DESPAWN_NPC"
             && name != "S_CREATURE_LIFE"
-            && self.game.snapshot().state != GameStateKind::Ingame
+            && self.game.state() != GameStateKind::Ingame
         {
             return Ok(());
         }
@@ -463,7 +460,7 @@ fn install(
     let initial_rev = settings.revision();
     let this = Arc::new(AutoWine {
         state: Mutex::new(State {
-            loading: services.game.snapshot().loading,
+            loading: services.game.is_loading(),
             ..State::default()
         }),
         runtime: runtime.clone(),
@@ -562,7 +559,7 @@ fn install(
                 };
                 let result = match name {
                     "C_PLAYER_LOCATION" => {
-                        if let (Some(f_loc), Some(f_w), Some(reader)) = (f_loc, f_w, view.flat()) {
+                        if let (Some(f_loc), Some(f_w), Some(reader)) = (f_loc, f_w, view.flat_header()) {
                             let loc = reader.read_field(f_loc).map(|v| toolbox_plugin::game_model::value(&v));
                             let heading = reader
                                 .read_field(f_w)
@@ -576,7 +573,7 @@ fn install(
                     }
                     "S_ABNORMALITY_BEGIN" | "S_ABNORMALITY_REFRESH" | "S_ABNORMALITY_END" => {
                         if let (Some(f_target), Some(f_id), Some(reader)) =
-                            (f_target, f_id, view.flat())
+                            (f_target, f_id, view.flat_header())
                         {
                             let target = reader.read_u64(f_target).unwrap_or(0);
                             let id = reader.read_u64(f_id).unwrap_or(0);
@@ -593,7 +590,7 @@ fn install(
                         }
                     }
                     "S_INSTANT_MOVE" => {
-                        if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat()) {
+                        if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat_header()) {
                             if !this.model.me.is(reader.read_u64(f_gid).unwrap_or(0)) {
                                 return None;
                             }
@@ -602,7 +599,7 @@ fn install(
                             .and_then(|fields| this.observe(name, dispatch, fields))
                     }
                     "C_USE_ITEM" => {
-                        if let (Some(f_id), Some(reader)) = (f_id, view.flat()) {
+                        if let (Some(f_id), Some(reader)) = (f_id, view.flat_header()) {
                             if wine_item(reader.read_u64(f_id).unwrap_or(0)).is_none() {
                                 return None;
                             }
@@ -611,7 +608,7 @@ fn install(
                             .and_then(|fields| this.observe(name, dispatch, fields))
                     }
                     "S_START_COOLTIME_ITEM" => {
-                        if let (Some(f_item), Some(reader)) = (f_item, view.flat()) {
+                        if let (Some(f_item), Some(reader)) = (f_item, view.flat_header()) {
                             if wine_item(reader.read_u64(f_item).unwrap_or(0)).is_none() {
                                 return None;
                             }
@@ -630,7 +627,7 @@ fn install(
                         if !this.mystic_flag.load(Ordering::Acquire) {
                             return None;
                         }
-                        if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat()) {
+                        if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat_header()) {
                             let id = reader.read_u64(f_gid).unwrap_or(0);
                             {
                                 let mut state = this.state.lock().unwrap();
@@ -648,7 +645,7 @@ fn install(
                             return None;
                         }
                         if let (Some(f_gid), Some(f_alive), Some(reader)) =
-                            (f_game_id, f_alive, view.flat())
+                            (f_game_id, f_alive, view.flat_header())
                         {
                             let alive = reader.read_bool(f_alive).unwrap_or(false);
                             if alive {

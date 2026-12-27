@@ -1557,7 +1557,7 @@ pub(crate) fn install(
     }
     let game_id = library.game_id();
     let in_game = !matches!(game_id, 0 | u64::MAX)
-        && services.game.snapshot().state != toolbox_plugin::game::State::CharacterLobby;
+        && services.game.state() != toolbox_plugin::game::State::CharacterLobby;
     if in_game {
         let (cached_core, cached_effects) = {
             let caches = SESSION_CACHES.lock().unwrap();
@@ -1607,6 +1607,10 @@ pub(crate) fn install(
             if shutting_down {
                 caches.remove(&cache_key);
                 caches.retain(|_, entry| entry.is_live());
+                caches.shrink_to_fit();
+                if caches.is_empty() {
+                    super::defs::clear_standard_cache();
+                }
             } else {
                 let cache = caches.entry(cache_key).or_insert_with(|| SessionCache {
                     forget_counter: Arc::downgrade(&forget_for_unload),
@@ -1624,7 +1628,7 @@ pub(crate) fn install(
                 }
                 let game_id = library_for_unload.game_id();
                 if !matches!(game_id, 0 | u64::MAX)
-                    && game_for_unload.snapshot().state
+                    && game_for_unload.state()
                         != toolbox_plugin::game::State::CharacterLobby
                 {
                     let core_state = kernel_for_unload.core.export_reload_state();

@@ -3,7 +3,10 @@ use crate::api::{self, Hook, Packet};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, panic::{catch_unwind, AssertUnwindSafe}, sync::Arc};
-use toolbox_core::{compile_def_str, CompiledDefinition, Dispatch, FlatLayout, FlatReader, HookOptions, PacketView, ParsedSystemMessage};
+use toolbox_core::{
+    compile_def_str, CompiledDefinition, Dispatch, FlatHeaderReader, FlatLayout, FlatReader,
+    HookOptions, PacketView, ParsedSystemMessage,
+};
 
 pub mod packet;
 
@@ -133,6 +136,9 @@ impl api::PacketView for PacketView<'_> {
     }
     fn flat(&self) -> Option<FlatReader<'_>> {
         PacketView::flat(self)
+    }
+    fn flat_header(&self) -> Option<FlatHeaderReader<'_>> {
+        PacketView::flat_header(self)
     }
     fn parsed(&mut self, dispatch: &mut api::Dispatch) -> Result<&Packet> {
         PacketView::parsed(self, connection(dispatch))

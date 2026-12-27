@@ -361,7 +361,7 @@ pub fn install(
             let Some(this) = weak.upgrade() else {
                 return None;
             };
-            let result = if let (Some(f_loc), Some(f_w), Some(reader)) = (f_loc, f_w, view.flat()) {
+            let result = if let (Some(f_loc), Some(f_w), Some(reader)) = (f_loc, f_w, view.flat_header()) {
                 match (reader.read_vec3(f_loc), reader.read_f64(f_w)) {
                     (Some(loc), Some(w)) => this.update_location(dispatch, loc, w),
                     _ => Ok(()),
@@ -414,7 +414,7 @@ pub fn install(
             let Some(this) = weak.upgrade() else {
                 return None;
             };
-            let result = if let (Some(f_coins), Some(reader)) = (f_coins, view.flat()) {
+            let result = if let (Some(f_coins), Some(reader)) = (f_coins, view.flat_header()) {
                 match reader.read_u32(f_coins) {
                     Some(coins) => this.update_credits(dispatch, coins),
                     None => Ok(()),

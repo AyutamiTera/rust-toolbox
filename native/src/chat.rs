@@ -14,7 +14,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use toolbox_core::{Dispatch, FieldValue, HookFilter, HookOptions, ParsedHookOutcome};
+use toolbox_core::{Dispatch, FieldValue, HookFilter, HookOptions};
 pub type Control = Arc<dyn Fn(&str, &str, &mut Dispatch) -> Result<bool> + Send + Sync>;
 struct State {
     loaded: bool,
@@ -191,34 +191,56 @@ impl Chat {
             },
         )?;
         for (name, field, value, version) in [
-            ("S_JOIN_PRIVATE_CHANNEL", "index", 7, 2),
-            ("C_LEAVE_PRIVATE_CHANNEL", "index", 7, 1),
+            ("S_JOIN_PRIVATE_CHANNEL", "index", 7i64, 2),
+            ("C_LEAVE_PRIVATE_CHANNEL", "index", 7i64, 1),
         ] {
-            runtime.hook_parsed(
+            let f = dispatch
+                .flat_layout(name, Some(version))
+                .ok()
+                .flatten()
+                .and_then(|l| l.field(field));
+            runtime.hook_lazy_readonly(
                 &owner,
                 dispatch,
                 name,
                 version,
                 HookOptions::default(),
-                move |_, event, _, _| {
-                    if int(event.get(field)) == Some(value) {
-                        ParsedHookOutcome::Silenced
+                move |dispatch, view, _, _| {
+                    let matched = if let (Some(f), Some(hdr)) = (f, view.flat_header()) {
+                        hdr.read_i64(f) == Some(value)
                     } else {
-                        ParsedHookOutcome::Pass
-                    }
+                        view.parsed(dispatch)
+                            .ok()
+                            .and_then(|event| int(event.get(field)))
+                            == Some(value)
+                    };
+                    matched.then_some(false)
                 },
             )?;
         }
         if dispatch.major_patch_version >= 35 {
-            runtime.hook_parsed(
+            let cid_f = dispatch
+                .flat_layout("C_REQUEST_PRIVATE_CHANNEL_INFO", Some(2))
+                .ok()
+                .flatten()
+                .and_then(|l| l.field("channelId"));
+            runtime.hook_lazy_readonly(
                 &owner,
                 dispatch,
                 "C_REQUEST_PRIVATE_CHANNEL_INFO",
                 2,
                 HookOptions::default(),
-                |dispatch, event, _, _| {
-                    if int(event.get("channelId")) != Some(-2) {
-                        return ParsedHookOutcome::Pass;
+                move |dispatch, view, _, _| {
+                    let is_toolbox = if let (Some(f), Some(hdr)) = (cid_f, view.flat_header()) {
+                        hdr.read_i64(f) == Some(-2)
+                    } else {
+                        view.parsed(dispatch)
+                            .ok()
+                            .and_then(|event| int(event.get("channelId")))
+                            == Some(-2)
+                    };
+                    if !is_toolbox {
+                        return None;
                     }
                     let _ = dispatch.write_message(
                         false,
@@ -231,7 +253,7 @@ impl Chat {
                             ("friends".into(), FieldValue::Array(vec![])),
                         ]),
                     );
-                    ParsedHookOutcome::Silenced
+                    Some(false)
                 },
             )?;
         }
@@ -242,7 +264,7 @@ impl Chat {
                 1
             };
             let service = chat.clone();
-            runtime.hook_parsed(
+            runtime.hook_parsed_readonly(
                 &owner,
                 dispatch,
                 name,
@@ -262,24 +284,23 @@ impl Chat {
                         None
                     };
                     let Some(input) = input else {
-                        return ParsedHookOutcome::Pass;
+                        return None;
                     };
                     let error = service.input(dispatch, input);
                     let success = error.is_none();
                     service.state.lock().unwrap().last_error = error;
                     if success {
-                        ParsedHookOutcome::Silenced
+                        Some(false)
                     } else {
-                        ParsedHookOutcome::Pass
+                        None
                     }
                 },
             )?;
             let service = chat.clone();
-            runtime.hook_parsed(
+            runtime.hook_event(
                 &owner,
                 dispatch,
                 name,
-                version,
                 HookOptions {
                     order: 10.0,
                     filter: HookFilter {
@@ -288,18 +309,18 @@ impl Chat {
                     },
                     once: false,
                 },
-                move |dispatch, _, _, metadata| {
+                move |dispatch, metadata| {
                     if name == "C_WHISPER" && !service.settings.enabled("public_enable") {
-                        return ParsedHookOutcome::Pass;
+                        return None;
                     }
                     let error = service.state.lock().unwrap().last_error.take();
                     if let Some(error) = error {
                         if !metadata.silenced {
                             let _ = service.message(dispatch, None, &error);
                         }
-                        ParsedHookOutcome::Silenced
+                        Some(false)
                     } else {
-                        ParsedHookOutcome::Pass
+                        None
                     }
                 },
             )?;

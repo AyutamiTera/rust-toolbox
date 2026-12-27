@@ -1,12 +1,12 @@
 use crate::codec::{
-    build_system_message, compile_def_str, parse_system_message, CompiledDefinition, FieldValue, Name,
-    FlatLayout, FlatReader, ParsedSystemMessage,
+    build_system_message, compile_def_str, parse_system_message, CompiledDefinition, FieldValue,
+    FlatHeaderReader, FlatLayout, FlatReader, Name, ParsedSystemMessage,
 };
 use crate::crypto::{PacketIntegrity, PaddingTable};
 pub use crate::hooks::{CowHookOutcome, EventMetadata, HookFilter, HookOptions, ParsedHookOutcome, RawHookOutcome};
 use crate::protocol::ProtocolCatalog;
 use anyhow::{anyhow, bail, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 
@@ -49,6 +49,10 @@ impl<'a> PacketView<'a> {
     #[inline]
     pub fn flat(&self) -> Option<FlatReader<'a>> {
         self.flat?.reader(self.bytes)
+    }
+    #[inline]
+    pub fn flat_header(&self) -> Option<FlatHeaderReader<'a>> {
+        self.flat?.header_reader(self.bytes)
     }
     pub fn parsed(&mut self, dispatch: &mut Dispatch) -> Result<&BTreeMap<Name, FieldValue>> {
         let pos = match self.parsed_cache.find(self.version) {
@@ -162,7 +166,7 @@ pub struct HookEntry {
 #[derive(Clone)]
 struct HookGroup {
     order: f64,
-    hooks: Arc<Vec<HookEntry>>,
+    hooks: Arc<[HookEntry]>,
 }
 type HookGroups = Vec<HookGroup>;
 
@@ -211,6 +215,95 @@ impl ParsedCache {
     }
     fn clear(&mut self) { self.first = None; self.rest.clear(); }
 }
+
+/// Zero-dependency Fx-style fast hasher for integer, tuple, and short-key maps.
+#[derive(Clone, Copy, Default)]
+pub struct FastIntBuildHasher;
+
+impl std::hash::BuildHasher for FastIntBuildHasher {
+    type Hasher = FastIntHasher;
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FastIntHasher(0)
+    }
+}
+
+pub struct FastIntHasher(u64);
+
+impl FastIntHasher {
+    const K: u64 = 0x517C_C1B7_2722_0A95;
+    #[inline(always)]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl std::hash::Hasher for FastIntHasher {
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.mix(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+            self.mix(u64::from(word));
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let word = u16::from_ne_bytes([bytes[0], bytes[1]]);
+            self.mix(u64::from(word));
+            bytes = &bytes[2..];
+        }
+        if let Some(&b) = bytes.first() {
+            self.mix(u64::from(b));
+        }
+    }
+    #[inline(always)]
+    fn write_u8(&mut self, i: u8) {
+        self.mix(u64::from(i));
+    }
+    #[inline(always)]
+    fn write_u16(&mut self, i: u16) {
+        self.mix(u64::from(i));
+    }
+    #[inline(always)]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(u64::from(i));
+    }
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+    #[inline(always)]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+    #[inline(always)]
+    fn write_i8(&mut self, i: i8) {
+        self.mix(i as u8 as u64);
+    }
+    #[inline(always)]
+    fn write_i16(&mut self, i: i16) {
+        self.mix(i as u16 as u64);
+    }
+    #[inline(always)]
+    fn write_i32(&mut self, i: i32) {
+        self.mix(i as u32 as u64);
+    }
+    #[inline(always)]
+    fn write_i64(&mut self, i: i64) {
+        self.mix(i as u64);
+    }
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub type FastHashMap<K, V> = HashMap<K, V, FastIntBuildHasher>;
+pub type FastHashSet<K> = HashSet<K, FastIntBuildHasher>;
 
 /// Zero-dependency fast hasher optimized for `u16` opcode keys.
 #[derive(Clone, Copy, Default)]
@@ -348,7 +441,21 @@ impl Dispatch {
         check_integrity: bool,
     ) -> Self {
         let ver_str = protocol_version.to_string();
-        let name_to_code: HashMap<Arc<str>, u16> = catalog.merged_opcode_map(&ver_str).into_iter().map(|(name,code)| (name.into(),code)).collect();
+        let custom = catalog.custom_opcode_maps.get(&ver_str);
+        let bundled = catalog.bundled_opcode_maps.get(&ver_str);
+        let est = custom.map_or(0, BTreeMap::len) + bundled.map_or(0, BTreeMap::len);
+        let mut name_to_code: HashMap<Arc<str>, u16> = HashMap::with_capacity(est);
+        if let Some(map) = custom {
+            for (name, &code) in map {
+                name_to_code.insert(Arc::from(name.as_str()), code);
+            }
+        }
+        if let Some(map) = bundled {
+            for (name, &code) in map {
+                name_to_code.insert(Arc::from(name.as_str()), code);
+            }
+        }
+        name_to_code.shrink_to_fit();
         let mut code_to_name = HashMap::with_capacity_and_hasher(name_to_code.len(), FastU16BuildHasher);
         let mut code_latest_version = HashMap::with_capacity_and_hasher(name_to_code.len(), FastU16BuildHasher);
         let mut login_account_info_code = None;
@@ -533,7 +640,21 @@ impl Dispatch {
                     .is_some_and(|def| Arc::ptr_eq(def, compiled))
             };
             for group in groups {
-                for hook in Arc::make_mut(&mut group.hooks) {
+                let needs_update = group.hooks.iter().any(|hook| match &hook.kind {
+                    HookKind::Parsed { version, compiled, defs_gen, .. }
+                    | HookKind::ParsedReadOnly { version, compiled, defs_gen, .. }
+                    | HookKind::ParsedCow { version, compiled, defs_gen, .. }
+                    | HookKind::LazyReadOnly { version, compiled, defs_gen, .. }
+                    | HookKind::LazyCow { version, compiled, defs_gen, .. } => {
+                        *defs_gen == old && in_use(*version, compiled)
+                    }
+                    _ => false,
+                });
+                if !needs_update {
+                    continue;
+                }
+                let mut updated: Vec<HookEntry> = group.hooks.iter().cloned().collect();
+                for hook in &mut updated {
                     if let HookKind::Parsed { version, compiled, defs_gen, .. }
                     | HookKind::ParsedReadOnly { version, compiled, defs_gen, .. }
                     | HookKind::ParsedCow { version, compiled, defs_gen, .. }
@@ -545,6 +666,7 @@ impl Dispatch {
                         }
                     }
                 }
+                group.hooks = Arc::from(updated);
             }
         }
     }
@@ -587,13 +709,16 @@ impl Dispatch {
     fn insert_ordered(list: &mut HookGroups, entry: HookEntry) {
         let pos = list.partition_point(|group| group.order < entry.order);
         if let Some(group) = list.get_mut(pos).filter(|group| group.order == entry.order) {
-            Arc::make_mut(&mut group.hooks).push(entry);
+            let mut next = Vec::with_capacity(group.hooks.len() + 1);
+            next.extend(group.hooks.iter().cloned());
+            next.push(entry);
+            group.hooks = Arc::from(next);
         } else {
             list.insert(
                 pos,
                 HookGroup {
                     order: entry.order,
-                    hooks: Arc::new(vec![entry]),
+                    hooks: Arc::from([entry]),
                 },
             );
         }
@@ -921,7 +1046,7 @@ impl Dispatch {
                     .collect();
                 // JS assigns a new group.hooks array. An already-running
                 // yield* retains its original array until that group ends.
-                group.hooks = Arc::new(retained);
+                group.hooks = Arc::from(retained);
                 removed = true;
                 break;
             }
@@ -955,7 +1080,7 @@ impl Dispatch {
                     .filter(|hook| hook.module_name.as_ref() != module_name)
                     .cloned()
                     .collect();
-                group.hooks = Arc::new(retained);
+                group.hooks = Arc::from(retained);
                 changed = true;
             }
         }
@@ -1123,11 +1248,17 @@ impl Dispatch {
             .global_hooks
             .first()
             .map(|g| (g.order, Arc::clone(&g.hooks)));
-        let mut local = if self.hook_presence.contains(code) { self
-            .code_hooks
-            .get(&code)
-            .and_then(|groups| groups.first())
-            .map(|g| (g.order, Arc::clone(&g.hooks))) } else { None };
+        let (mut local, mut has_more_code_groups) = if self.hook_presence.contains(code) {
+            match self.code_hooks.get(&code) {
+                Some(groups) => (
+                    groups.first().map(|g| (g.order, Arc::clone(&g.hooks))),
+                    groups.len() > 1,
+                ),
+                None => (None, false),
+            }
+        } else {
+            (None, false)
+        };
         while global.is_some() || local.is_some() {
             let use_global = match (&global, &local) {
                 (Some((a, _)), Some((b, _))) => *a <= *b,
@@ -1335,12 +1466,13 @@ impl Dispatch {
                                 let shared = hooks
                                     .get(next_index..)
                                     .is_some_and(|rest| rest.iter().any(matches_version))
-                                    || self.code_hooks.get(&code).is_some_and(|groups| {
-                                        groups.get(code_index..).is_some_and(|rest| {
-                                            rest.iter()
-                                                .any(|g| g.hooks.iter().any(matches_version))
-                                        })
-                                    });
+                                    || (has_more_code_groups
+                                        && self.code_hooks.get(&code).is_some_and(|groups| {
+                                            groups.get(code_index..).is_some_and(|rest| {
+                                                rest.iter()
+                                                    .any(|g| g.hooks.iter().any(matches_version))
+                                            })
+                                        }));
                                 // Discard mutations unless the callback returns Modified.
                                 // Avoid deep-cloning when no later hook shares this version.
                                 let cached_pos =
@@ -1423,13 +1555,19 @@ impl Dispatch {
                     .get(global_index)
                     .map(|g| (g.order, Arc::clone(&g.hooks)));
                 global_index += 1;
+            } else if has_more_code_groups {
+                if let Some(groups) = self.code_hooks.get(&code) {
+                    local = groups
+                        .get(code_index)
+                        .map(|g| (g.order, Arc::clone(&g.hooks)));
+                    code_index += 1;
+                    has_more_code_groups = code_index < groups.len();
+                } else {
+                    local = None;
+                    has_more_code_groups = false;
+                }
             } else {
-                local = self
-                    .code_hooks
-                    .get(&code)
-                    .and_then(|groups| groups.get(code_index))
-                    .map(|g| (g.order, Arc::clone(&g.hooks)));
-                code_index += 1;
+                local = None;
             }
         }
         if silenced {

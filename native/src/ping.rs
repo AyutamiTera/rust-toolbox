@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -21,7 +21,7 @@ use toolbox_core::{
 /// What was measured. It stays when one emulator takes over from the other, or is reloaded.
 #[derive(Default)]
 pub struct State {
-    samples: Vec<f64>,
+    samples: VecDeque<f64>,
     ping: f64,
     jitter: f64,
     faked: HashMap<(&'static str, u32), u64>,
@@ -102,7 +102,7 @@ impl Ping {
     ) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
-                samples: vec![ping],
+                samples: VecDeque::from([ping]),
                 ping,
                 jitter,
                 faked: HashMap::new(),
@@ -125,7 +125,7 @@ impl Ping {
     #[cfg(test)]
     pub fn set_values(&self, ping: f64, jitter: f64) {
         let mut state = self.state.lock().unwrap();
-        state.samples = vec![ping];
+        state.samples = VecDeque::from([ping]);
         state.ping = ping;
         state.jitter = jitter;
         self.ping_bits.store(ping.to_bits(), Ordering::Release);
@@ -144,7 +144,7 @@ impl Ping {
         )
     }
     pub fn samples(&self) -> Vec<f64> {
-        self.state.lock().unwrap().samples.clone()
+        self.state.lock().unwrap().samples.iter().copied().collect()
     }
     /// The median sample. `values` holds the lowest one, against which every
     /// ordinary reply looks late. None while nothing has been measured.
@@ -157,9 +157,9 @@ impl Ping {
     pub fn add_result(&self, ping: f64) {
         let max_size = f64::from_bits(self.max_ping_cache_size_bits.load(Ordering::Acquire));
         let mut state = self.state.lock().unwrap();
-        state.samples.push(ping);
+        state.samples.push_back(ping);
         if state.samples.len() as f64 >= max_size {
-            state.samples.remove(0);
+            state.samples.pop_front();
         }
         state.ping = state.samples.iter().copied().fold(f64::INFINITY, minimum);
         let avg = if state.samples.is_empty() {
@@ -432,7 +432,8 @@ pub(crate) fn start(
                 once: false,
             },
             move |dispatch, view, fake, _| {
-                let parsed_vals = if let (Some(gf), Some(sf), Some(r)) = (gid_f, skill_f, view.flat())
+                let parsed_vals = if let (Some(gf), Some(sf), Some(r)) =
+                    (gid_f, skill_f, view.flat_header())
                 {
                     let who = r.read_u64(gf).unwrap_or(0);
                     let stage_nonzero = stage_f
