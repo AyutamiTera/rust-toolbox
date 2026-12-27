@@ -411,7 +411,6 @@ fn needs_correction_vec3(host: &Host, location: Option<Vec3>) -> Result<bool> {
         || !action.server_stage_has_anim_seq
         || host.now() as f64 - action.server_stage_time > 2500.
         || host.kernel.tables.type_id(action.last_stage_skill) == 42
-        || host.kernel.tables.type_id(action.server_stage_skill) == 42
         || !host.enabled(action.has_server_stage.then_some(action.server_stage_skill))?
     {
         return Ok(false);
@@ -433,7 +432,6 @@ fn needs_correction(host: &Host, location: &Value) -> Result<bool> {
         || !action.server_stage_has_anim_seq
         || host.now() as f64 - action.server_stage_time > 2500.
         || host.kernel.tables.type_id(action.last_stage_skill) == 42
-        || host.kernel.tables.type_id(action.server_stage_skill) == 42
         || !host.enabled(action.has_server_stage.then_some(action.server_stage_skill))?
     {
         return Ok(false);
