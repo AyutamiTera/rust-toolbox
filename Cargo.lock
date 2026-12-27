@@ -5683,7 +5683,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6002,10 +6002,13 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-generic-box-opener-item-user"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "serde_json",
+ "tempfile",
+ "toolbox-core",
+ "toolbox-native",
  "toolbox-plugin",
 ]
 
@@ -6471,7 +6474,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-native-gui"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "async-channel",
