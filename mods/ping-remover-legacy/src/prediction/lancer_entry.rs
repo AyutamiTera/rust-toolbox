@@ -96,12 +96,14 @@ fn rear_override(skill: u32) -> Option<f64> {
     })
 }
 /// When a block may cancel `skill`: the server refuses one before the skill's
-/// rear cancel, and one before the last hit would lose that hit.
+/// rear cancel, and one before the last hit would lose that hit. The latter only
+/// counts while last hit protection is on.
 fn block_ready(host: &Host, skill: u32, speed: f64) -> f64 {
     if !(speed > 0.) {
         return 0.;
     }
     let hit: f64 = match skill / 10000 {
+        _ if !host.kernel.settings.lancer_hit_protection() => 0.,
         13 => 900.,
         3 => 2545.,
         _ => 0.,

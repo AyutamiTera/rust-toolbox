@@ -329,7 +329,10 @@ pub(super) mod tests {
         rig.host
             .kernel
             .settings
-            .mutate(|settings| settings["lancer_auto_block"]["enabled"] = json!(false));
+            .mutate(|settings| {
+                settings["lancer_auto_block"]["enabled"] = json!(false);
+                settings["lancer_hit_protection"] = json!(true);
+            });
         rig.packet(
             "S_PLAYER_STAT_UPDATE",
             json!({"stamina":5000,"attackSpeed":100,"attackSpeedBonus":0}),

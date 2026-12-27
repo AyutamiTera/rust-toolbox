@@ -721,7 +721,7 @@ impl Actor {
             in_action: action.in_action,
             owner: action.last_stage_id,
             skill,
-            supported: host.enabled(Some(skill))?,
+            supported: host.kernel.settings.lancer_hit_protection() && host.enabled(Some(skill))?,
             last_hit: host
                 .kernel
                 .tables

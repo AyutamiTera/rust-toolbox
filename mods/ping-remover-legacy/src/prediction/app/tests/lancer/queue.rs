@@ -317,3 +317,33 @@ fn player_can_redirect_a_buffered_followup_to_a_different_skill() {
     assert!(!outgoing(&mut r).iter().any(|p| p.0 == 131100));
     g.close(&mut r.dispatch).unwrap();
 }
+
+/// On: the next skill waits for the last hit. Off: it goes out as soon as it can.
+#[test]
+fn last_hit_protection_can_be_switched_off() {
+    for (from, to) in [(30200, 131100), (131100, 251000), (131100, 30200)] {
+        let run = |on: bool| {
+            let (mut r, g) = lancer_with_bonus(0)?;
+            let gate = opener(&mut r, from);
+            confirmed_on_time(&r);
+            stage(&mut r, from + 30, 74);
+            let now = r.host.now() - 1700000001000;
+            r.host.kernel.settings.mutate(|s| s["lancer_hit_protection"] = json!(on));
+            start(&mut r, to);
+            let mut began = None;
+            for t in now + 1..=gate + 650 {
+                r.advance(t);
+                if current(&r) == Some(to + 30) {
+                    began = Some(t);
+                    break;
+                }
+            }
+            g.close(&mut r.dispatch).unwrap();
+            Some((began.unwrap_or_else(|| panic!("lost {from} -> {to}, protection {on}")), gate))
+        };
+        let (Some((on, gate)), Some((off, _))) = (run(true), run(false)) else { return; };
+        println!("{from} -> {to}: last hit {gate}, on {on}, off {off}");
+        assert!(on + 1 >= gate, "{from} -> {to} began at {on}, before the last hit at {gate}");
+        assert!(off < on, "{from} -> {to} still waited: {off} against {on}");
+    }
+}

@@ -129,6 +129,7 @@ pub struct FileSettings {
     delay_bits: AtomicU64,
     pb_bits: AtomicU64,
     easy_ohs: AtomicBool,
+    lancer_hit_protection: AtomicBool,
     sorc_arcane_pulse: AtomicBool,
     pub load_error: Option<String>,
 }
@@ -157,8 +158,10 @@ impl FileSettings {
             .store(Self::read_number(&data["pb"]).to_bits(), Ordering::Release);
         self.easy_ohs
             .store(data["easy_ohs"] != false, Ordering::Release);
+        self.lancer_hit_protection
+            .store(data["lancer_hit_protection"] == true, Ordering::Release);
         self.sorc_arcane_pulse
-            .store(data["sorc_arcane_pulse"] != false, Ordering::Release);
+            .store(data["sorc_arcane_pulse"] == true, Ordering::Release);
     }
     pub fn open(path: &Path) -> Arc<Self> {
         let defaults =
@@ -181,7 +184,8 @@ impl FileSettings {
         let delay_bits = AtomicU64::new(Self::read_number(&data["delay"]).to_bits());
         let pb_bits = AtomicU64::new(Self::read_number(&data["pb"]).to_bits());
         let easy_ohs = AtomicBool::new(data["easy_ohs"] != false);
-        let sorc_arcane_pulse = AtomicBool::new(data["sorc_arcane_pulse"] != false);
+        let lancer_hit_protection = AtomicBool::new(data["lancer_hit_protection"] == true);
+        let sorc_arcane_pulse = AtomicBool::new(data["sorc_arcane_pulse"] == true);
         Arc::new(Self {
             path: path.to_owned(),
             original: Mutex::new(original),
@@ -194,6 +198,7 @@ impl FileSettings {
             delay_bits,
             pb_bits,
             easy_ohs,
+            lancer_hit_protection,
             sorc_arcane_pulse,
             load_error,
         })
@@ -242,6 +247,11 @@ impl FileSettings {
     #[inline]
     pub fn easy_ohs(&self) -> bool {
         self.easy_ohs.load(Ordering::Acquire)
+    }
+    /// Whether Onslaught and Spring Attack hold the next skill until their last hit.
+    #[inline]
+    pub fn lancer_hit_protection(&self) -> bool {
+        self.lancer_hit_protection.load(Ordering::Acquire)
     }
     #[inline]
     pub fn sorc_arcane_pulse(&self) -> bool {

@@ -1565,8 +1565,10 @@ impl Controller {
 }
 fn normalize_pr_options(data: &mut Value) {
     if let Some(object) = data.as_object_mut() {
-        if !object.get("sorc_arcane_pulse").is_some_and(Value::is_boolean) {
-            object.insert("sorc_arcane_pulse".into(), json!(true));
+        for key in ["sorc_arcane_pulse", "lancer_hit_protection"] {
+            if !object.get(key).is_some_and(Value::is_boolean) {
+                object.insert(key.into(), json!(false));
+            }
         }
     }
 }
@@ -2077,13 +2079,14 @@ mod tests {
                 expected["repeaterOnlyInCombat"] = json!(false);
                 expected["toggleRepeaterKeyEnabled"] = json!(true);
             } else if id == "ping-remover-legacy" {
-                expected["sorc_arcane_pulse"] = json!(true);
+                expected["sorc_arcane_pulse"] = json!(false);
+                expected["lancer_hit_protection"] = json!(false);
             }
             assert_eq!(ui.set_setting(id, "sample", json!(true)).unwrap(), expected);
         }
         let pr = "ping-remover-legacy";
         let pr_file = crate::desktop::settings_path(&root, pr).unwrap();
-        assert_eq!(ui.read_settings(pr).unwrap()["sorc_arcane_pulse"], true);
+        assert_eq!(ui.read_settings(pr).unwrap()["sorc_arcane_pulse"], false);
         assert_eq!(
             ui.set_setting(pr, "sorc_arcane_pulse", json!(false)).unwrap()["sorc_arcane_pulse"],
             false
@@ -2092,6 +2095,10 @@ mod tests {
             ui.set_setting(pr, "sorc_arcane_pulse", json!(true)).unwrap()["sorc_arcane_pulse"],
             true
         );
+        for on in [false, true] {
+            let saved = ui.set_setting(pr, "lancer_hit_protection", json!(on)).unwrap();
+            assert_eq!(saved["lancer_hit_protection"], on);
+        }
         let block = "zerk_auto_block.skills.15-10";
         let mut config = ui.read_settings(pr).unwrap();
         config["zerk_auto_block"] = json!({"enabled":true,"skills":{"15-10":true,"15-11":true}});
