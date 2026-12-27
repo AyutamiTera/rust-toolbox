@@ -1,7 +1,7 @@
 [package]
 name = "toolbox-mod-generic-box-opener-item-user"
 # Raise this to give people an update of this mod.
-version = "1.0.1"
+version = "1.0.2"
 edition.workspace = true
 publish = false
 license.workspace = true
@@ -11,3 +11,8 @@ description = "Opens a whole stack of boxes, or uses a stack of items, in one go
 anyhow.workspace = true
 serde_json.workspace = true
 toolbox-plugin.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+toolbox-core.workspace = true
+toolbox-native.workspace = true

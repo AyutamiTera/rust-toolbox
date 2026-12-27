@@ -13,7 +13,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 use toolbox_plugin::{Dispatch, FieldValue, HookOptions, Name, ParsedHookOutcome, RawHookOutcome};
+mod pet;
+#[cfg(test)]
+mod tests;
 struct State {
+    pet: Option<pet::Batch>,
     hooks: Vec<u64>,
     enabled: bool,
     box_event: Option<BTreeMap<Name, FieldValue>>,
@@ -61,6 +65,7 @@ fn install(
         .unwrap_or("Box".into());
     let source = Arc::new(Boxes {
         state: Mutex::new(State {
+            pet: None,
             hooks: vec![],
             enabled: false,
             box_event: None,
@@ -84,6 +89,24 @@ fn install(
         major: dispatch.major_patch_version(),
         clock,
     });
+    let engine = source.clone();
+    runtime.register_command(owner, &["pet box"], move |_, dispatch, _| {
+        engine.toggle_pet(dispatch)?;
+        Ok(Value::Null)
+    })?;
+    let engine = source.clone();
+    runtime.on(owner, "game.leave_game", false, move |_, dispatch, _| {
+        if engine.state.lock().unwrap().pet.is_some() {
+            engine.stop(dispatch)?;
+        }
+        engine.state.lock().unwrap().location = None;
+        Ok(())
+    })?;
+    let engine = source.clone();
+    runtime.hook_parsed(owner, dispatch, "S_SPAWN_ME", 3, HookOptions::default(), move |_, event, _, _| {
+        engine.state.lock().unwrap().location = Some((event.get("loc").cloned(), event.get("w").cloned()));
+        ParsedHookOutcome::Pass
+    })?;
     let engine = source.clone();
     runtime.register_command(owner, &["box"], move |_, dispatch, _| {
         let begin = {
@@ -221,6 +244,12 @@ impl Boxes {
                     if state.gacha {
                         return ParsedHookOutcome::Silenced;
                     }
+                    if state.pet.is_some() {
+                        // A manual use could start an unrelated gacha contract.
+                        drop(state);
+                        let _ = source.stop(dispatch);
+                        return ParsedHookOutcome::Pass;
+                    }
                     if !state.scanning {
                         return ParsedHookOutcome::Pass;
                     }
@@ -289,7 +318,11 @@ impl Boxes {
             HookOptions::default(),
             move |_, _, _, _, _, _| {
                 let action = {
-                    let state = source.state.lock().unwrap();
+                    let mut state = source.state.lock().unwrap();
+                    if let Some(batch) = state.pet.as_mut() {
+                        batch.wait_gacha = false;
+                        return RawHookOutcome::Pass;
+                    }
                     (
                         state.box_event.is_some() && state.gacha,
                         state.use_delay,
@@ -336,6 +369,13 @@ impl Boxes {
                 });
                 if let Some(message) = message {
                     if dispatch.parse_system_message(message).is_ok_and(|message| {
+                        if message.id == "SMT_GACHA_CANCEL" {
+                            let state = source.state.lock().unwrap();
+                            // Closing the previous box's contract is part of switching IDs.
+                            if state.pet.is_some() && !state.gacha {
+                                return false;
+                            }
+                        }
                         [
                             "SMT_ITEM_MIX_NEED_METERIAL",
                             "SMT_CANT_CONVERT_NOW",
@@ -371,7 +411,7 @@ impl Boxes {
                         .map(toolbox_plugin::game_model::value)
                         .unwrap_or(json!(0));
                     let engine = source.clone();
-                    let _ = source.runtime.clone().hook_raw(
+                    let hook = source.runtime.clone().hook_raw(
                         &source.owner,
                         dispatch,
                         "S_GACHA_START",
@@ -385,7 +425,17 @@ impl Boxes {
                                 state.gacha = true;
                                 state.contract = contract.clone();
                             }
-                            if let Err(error) = engine.open(dispatch) {
+                            engine.cancel();
+                            let pet = engine.state.lock().unwrap().pet.is_some();
+                            let result = if pet {
+                                engine.start_pet_gacha(dispatch)
+                            } else {
+                                engine.open(dispatch)
+                            };
+                            if let Err(error) = result {
+                                if pet {
+                                    let _ = engine.stop(dispatch);
+                                }
                                 engine
                                     .runtime
                                     .record_error(format!("Box Opener: {error:#}"));
@@ -393,6 +443,9 @@ impl Boxes {
                             RawHookOutcome::Silenced
                         },
                     );
+                    if let Ok(id) = hook {
+                        source.remember(id);
+                    }
                     ParsedHookOutcome::Silenced
                 },
             )?;
@@ -409,6 +462,7 @@ impl Boxes {
                         let mut state = source.state.lock().unwrap();
                         if state.gacha
                             && event.get("type").map(toolbox_plugin::game_model::value) == Some(json!(53))
+                            && (state.pet.is_none() || event.get("id").map(toolbox_plugin::game_model::value).as_ref() == Some(&state.contract))
                         {
                             state.contract = json!(0);
                             true
@@ -436,6 +490,13 @@ impl Boxes {
         }
     }
     fn open(self: &Arc<Self>, dispatch: &mut Dispatch) -> Result<()> {
+        if self.state.lock().unwrap().pet.is_some() {
+            if let Err(error) = self.open_pet(dispatch) {
+                self.stop(dispatch)?;
+                return Err(error);
+            }
+            return Ok(());
+        }
         let (event, gacha, contract, location, delay, use_delay) = {
             let state = self.state.lock().unwrap();
             (
@@ -509,10 +570,10 @@ impl Boxes {
                 if state.use_delay && state.opened == 0 {
                     state.opened = state.used;
                 }
-                if !state.gacha {
+                if state.pet.take().is_none() && !state.gacha {
                     state.opened += 1;
                 }
-                if let Some(timer) = state.timer {
+                if let Some(timer) = state.timer.take() {
                     self.runtime.clone().cancel_timer(timer);
                 }
                 let elapsed = (self.clock)().saturating_sub(state.started.unwrap_or(0));
@@ -531,6 +592,9 @@ impl Boxes {
                 packet::send(dispatch, "C_GACHA_CANCEL", 1, json!({"id":contract}))?;
             }
             let seconds = elapsed / 1000;
+            if opened == 0 {
+                return self.message(dispatch, "Box opener stopped. No boxes opened.");
+            }
             let per_box = elapsed as f64 / opened as f64 / 1000.0;
             self.message(dispatch,&format!("Box opener stopped. Opened: {opened} boxes. Time elapsed: {:02}:{:02}:{:02}. Per box: {} sec",seconds/3600%24,seconds/60%60,seconds%60,precision2(per_box)))?;
         } else {

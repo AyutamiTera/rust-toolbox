@@ -611,18 +611,27 @@ impl Runtime {
         } else {
             std::borrow::Cow::Owned(name.to_lowercase())
         };
-        let (owner, callback) = {
+        // Exact two-word commands can coexist with another mod's single-word command.
+        let pair = match args {
+            [_, sub] => Some(format!("{canonical} {}", sub.to_lowercase())),
+            _ => None,
+        };
+        let (owner, callback, consumed) = {
             let state = self.state.lock().unwrap();
-            let Some(entry) = state.commands.get(canonical.as_ref()) else {
+            let (entry, consumed) = if let Some(entry) = pair.as_ref().and_then(|key| state.commands.get(key)) {
+                (entry, 2)
+            } else if let Some(entry) = state.commands.get(canonical.as_ref()) {
+                (entry, 1)
+            } else {
                 return Ok(None);
             };
             ensure!(state.valid(&entry.owner), "Command owner is unloaded");
-            (entry.owner.clone(), entry.callback.clone())
+            (entry.owner.clone(), entry.callback.clone(), consumed)
         };
         let _depth = self.enter()?;
         let mut handle = self.clone();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            callback(&mut handle, dispatch, &args[1..])
+            callback(&mut handle, dispatch, &args[consumed..])
         })) {
             Ok(result) => result.map(Some),
             Err(_) => anyhow::bail!("{}: command panicked", owner.module),
