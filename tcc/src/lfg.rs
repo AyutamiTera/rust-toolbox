@@ -243,7 +243,7 @@ pub fn add_word(t: &mut Tcc, word: &str) {
 pub fn remove_word(t: &mut Tcc, word: &str) { t.edit_settings(|s| s.lfg_window_settings.blacklisted_words.retain(|w| w != word)); }
 /// The window with the unwanted words was closed.
 pub fn filter_changed(t: &mut Tcc) {
-    t.save_settings();
+    t.finish();
     let mut listings = std::mem::take(&mut t.lfg.listings);
     listings.retain(|l| l.temp || !is_blacklisted(t, &l.message));
     t.lfg.listings = listings;

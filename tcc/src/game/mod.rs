@@ -213,7 +213,7 @@ fn on_event(t: &mut Tcc, event: &Event) {
             if std::mem::take(&mut t.game.connected) { t.notify("TCC", text::DISCONNECTED, NotificationType::None); }
             log_out(t);
             set_loading(t, true);
-            t.save_settings();
+            t.finish();
         }
         Event::InGameChat(open) => t.game.in_game_chat_open = *open,
         Event::InGameUi(on) => t.game.in_game_ui_on = *on,
@@ -292,7 +292,7 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
             let language = if russian { "RU" } else { "EU-EN" };
             let account = t.game.account_name_hash.clone();
             if (&t.settings.last_account_name_hash, t.settings.last_language.as_str()) != (&account, language) {
-                t.edit_quietly(|s| (s.last_account_name_hash, s.last_language) = (account, language.into()));
+                t.edit_auto(|s| (s.last_account_name_hash, s.last_language) = (account, language.into()));
             }
         }
         "S_GET_USER_LIST" => {
@@ -467,7 +467,7 @@ fn on_packet(t: &mut Tcc, p: &Packet) {
 }
 fn log_in(t: &mut Tcc, p: &Packet) {
     if t.game.account_name_hash.is_empty() { t.game.account_name_hash = t.settings.last_account_name_hash.clone(); }
-    if t.settings.last_language.is_empty() { t.edit_quietly(|s| s.last_language = "EU-EN".into()); }
+    if t.settings.last_language.is_empty() { t.edit_auto(|s| s.last_language = "EU-EN".into()); }
 
     let (id, server) = (p.u32("playerId"), p.u32("serverId"));
     let game = &mut t.game;

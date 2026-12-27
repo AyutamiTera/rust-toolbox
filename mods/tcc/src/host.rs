@@ -475,13 +475,15 @@ pub(crate) fn install(root: &Path, runtime: &mut Runtime, owner: &Owner, dispatc
     // TCC used to start with the game: its first game of the day gets the start picture.
     let (greet, first) = (!host.greeted.swap(true, Ordering::AcqRel), host.first_start.swap(false, Ordering::AcqRel));
     host.call(move |t| {
+        // Pick up a `tcc-settings.json` placed in the folder while Toolbox was already open.
+        let reloaded = t.reload_external_settings();
         // Private servers are not in TCC's list; the toolbox knows their name.
         (t.game.message_names, t.game.client_language) = (Default::default(), language);
         let known = t.db.server(id).filter(|server| name.is_empty() || server.name.eq_ignore_ascii_case(&name)).cloned();
         let server = known.unwrap_or_else(|| game::Server { id, name: if name.is_empty() { format!("Unknown [{id}]") } else { name }, region: "EU".into() });
         game::connect(t, server);
         if greet { t.act(Action::Ui(UiAction::Show(WindowId::Splash))); }
-        if first { t.act(Action::Ui(UiAction::Show(WindowId::Welcome))); }
+        if first && !reloaded { t.act(Action::Ui(UiAction::Show(WindowId::Welcome))); }
     });
 
     // A hello from or to TCC's author lights the player up for ten seconds.

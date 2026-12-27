@@ -450,11 +450,14 @@ impl Settings {
         self.stat_sent_version = VERSION.into();
     }
     pub fn save(&self, path: &Path) -> Result<()> {
+        let bytes = self.serialize_bytes()?;
+        crate::files::write(path, &bytes)
+    }
+    pub(crate) fn serialize_bytes(&self) -> Result<Vec<u8>> {
         let mut copy = self.clone();
         copy.chat_windows_settings.retain(|window| !window.tabs.is_empty());
         copy.stat_sent_version = VERSION.into();
-        let text = serde_json::to_string_pretty(&copy)?;
-        crate::files::write(path, text.as_bytes())
+        Ok(serde_json::to_string_pretty(&copy)?.into_bytes())
     }
 }
 impl WindowBase {

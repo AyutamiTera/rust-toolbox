@@ -29,10 +29,12 @@ pub(super) fn start(t: &mut Tcc) {
     if std::mem::replace(&mut t.chat.started, true) { return; }
     let saved = &t.settings.chat_windows_settings;
     if saved.is_empty() || saved.iter().any(|window| window.tabs.is_empty()) {
-        t.edit_quietly(|s| {
-            s.chat_windows_settings.retain(|window| !window.tabs.is_empty());
-            if s.chat_windows_settings.is_empty() { s.chat_windows_settings.push(new_window(0., 1., default_tabs())); }
-        });
+        // Initialize in memory without scheduling a disk write, so starting TCC on a folder
+        // without `tcc-settings.json` never auto-creates a default file over pasted settings.
+        t.settings.chat_windows_settings.retain(|window| !window.tabs.is_empty());
+        if t.settings.chat_windows_settings.is_empty() {
+            t.settings.chat_windows_settings.push(new_window(0., 1., default_tabs()));
+        }
         t.touch_all();
     }
     sync(t);

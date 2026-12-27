@@ -1,5 +1,5 @@
 //! A `tcc-settings.json` the way the original writes it (Newtonsoft, indented, numbers for enums), put together by hand from its classes.
-use toolbox_tcc::{enums::*, settings::Settings, Class, HotKey};
+use toolbox_tcc::{enums::*, settings::{self, Settings}, Class, Event, HotKey, Tcc};
 
 const FILE: &str = include_str!("data/tcc-settings.json");
 
@@ -57,4 +57,69 @@ fn what_is_saved_again_has_every_name_of_the_original() {
         let Some(kept) = saved.get(name) else { panic!("{name} got lost") };
         for inner in value.as_object().into_iter().flatten() { assert!(kept.get(inner.0).is_some(), "{name}.{} got lost", inner.0); }
     }
+}
+
+#[test]
+fn fresh_start_does_not_create_default_settings_or_clobber_pasted_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(settings::FILE);
+    let mut t = Tcc::open(dir.path(), 1_700_000_000_000);
+    // Ticking (which runs `chat::windows::start`), disconnecting, finishing, and `save_all`
+    // must not auto-write a default `tcc-settings.json` before any setting is edited.
+    t.tick(1_700_000_000_100);
+    t.tick(1_700_000_005_000);
+    t.event(Event::Disconnected);
+    t.finish();
+    t.save_all();
+    assert!(!path.exists(), "unmodified fresh TCC must not write a default tcc-settings.json");
+
+    // Simulate user clicking "Open config folder" and pasting their old `tcc-settings.json` while TCC runs.
+    std::fs::write(&path, FILE).unwrap();
+    // Even an automatic/explicit save must never clobber the externally pasted file with defaults.
+    t.save_settings();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+    assert!(t.settings.hide_handles, "externally pasted settings should be adopted");
+    assert_eq!(t.settings.buff_window_settings.overlap, -2.5);
+    assert_eq!(t.settings.character_window_settings.custom_laurel, CustomLaurel::ChampionPink);
+
+    // Subsequent in-app edits save cleanly on top of the adopted settings.
+    t.edit_settings(|s| s.ethical_mode = false);
+    t.finish();
+    let saved = Settings::load(&path).unwrap();
+    assert!(!saved.ethical_mode);
+    assert!(saved.hide_handles);
+    assert_eq!(saved.buff_window_settings.overlap, -2.5);
+}
+
+#[test]
+fn externally_replaced_settings_are_reloaded_instead_of_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(settings::FILE);
+    // Start with an existing default file on disk.
+    Settings::default().save(&path).unwrap();
+    let mut t = Tcc::open(dir.path(), 1_700_000_000_000);
+    assert!(!t.settings.hide_handles);
+
+    // User copies their old settings over `tcc-settings.json` while Toolbox is still running.
+    std::fs::write(&path, FILE).unwrap();
+    // Closing Settings / connecting to game reloads the pasted file without overwriting it.
+    assert!(t.reload_external_settings());
+    t.finish();
+    t.save_all();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+    assert!(t.settings.hide_handles);
+    assert_eq!(t.settings.cooldown_window_settings.scale, 1.25);
+    assert!(!t.reload_external_settings(), "already synced with disk");
+}
+
+#[test]
+fn broken_json_is_moved_aside_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(settings::FILE);
+    std::fs::write(&path, "{ not valid json").unwrap();
+    let mut t = Tcc::open(dir.path(), 1_700_000_000_000);
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_to_string(dir.path().join("tcc-settings.broken.json")).unwrap(), "{ not valid json");
+    t.tick(1_700_000_005_000);
+    assert!(!path.exists(), "fresh fallback must not write default settings until edited");
 }

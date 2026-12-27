@@ -148,7 +148,7 @@ pub fn toggle_favorite(t: &mut Tcc, id: u32) {
 }
 pub fn can_be_favorite(ab: &Abnormality) -> bool { ab.is_buff && matches!(ab.kind, AbnormalityType::Buff | AbnormalityType::Special) }
 /// Favourites are drawn as special ones; the tables are fresh after a change of language.
-fn adopt_favorites(t: &mut Tcc) {
+pub(crate) fn adopt_favorites(t: &mut Tcc) {
     let favorites: HashSet<u32> = t.settings.abnormality_settings.favorites.iter().copied()
         .filter(|id| t.db.abnormality_ref(*id).is_some_and(|ab| ab.kind == AbnormalityType::Buff)).collect();
     if favorites.is_empty() { return; }
