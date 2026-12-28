@@ -308,6 +308,7 @@ pub fn mod_icon(id: &str) -> &'static str {
         "backstabs-manager" => "crosshair",
         "battle-notify" => "bell",
         "broker-watcher" => "candles",
+        "broker-checker" => "search",
         "bugfix" => "wrench",
         "camera-control" => "camera",
         "card-fusion" => "combine",
@@ -321,7 +322,7 @@ pub fn mod_icon(id: &str) -> &'static str {
         "macro-maker" => "keyboard",
         "ninja-skill-effects" => "shuriken",
         "no-more-delayed-buffs" | "sorc-fusion-counter" => "clock",
-        "no-more-motes" | "salt-remover" => "ban",
+        "no-more-motes" | "no-more-auras" | "salt-remover" => "ban",
         "packet-logger" | "packet-logger-legacy" => "terminal-box",
         "party-deaths-notifier" => "skull",
         "ping-remover-legacy" => "activity",
@@ -332,7 +333,7 @@ pub fn mod_icon(id: &str) -> &'static str {
         "shinra-meter-asura" => "chart",
         "tera-game-state" => "info",
         "translate-chat" | "translate-chat-ai" => "languages",
-        "warrior-edge-ui" | "warrior-scythe-counter" => "swords",
+        "skill-direction-warrior" | "warrior-edge-ui" | "warrior-scythe-counter" => "swords",
         _ => "package",
     }
 }

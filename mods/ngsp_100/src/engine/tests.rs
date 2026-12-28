@@ -103,6 +103,9 @@ impl Sandbox {
             settings: Settings::load(&folder.path().join("ngsp.json"), "ngsp_100").unwrap(),
             replay: Arc::default(),
             log: log::Log::new(folder.path().join("logs")),
+            counts: Mutex::default(),
+            items: items::Items::default(),
+            diagnostics: diagnostics::Diagnostics::new(folder.path().join("diagnostics")),
             session: Mutex::new(Session::default()),
             owner,
             runtime: host::runtime(&runtime),
@@ -899,4 +902,293 @@ fn priest_divine_charge_retries_stops_on_release_and_no_retry_rejects_immediatel
     assert_eq!(sandbox.shown(), ["play 280213 part 0"]);
     assert!(!reject(&mut sandbox, 280213));
     assert_eq!(sandbox.shown(), ["end 280213 type 99"]);
+}
+
+fn set(sandbox: &Sandbox, key: &str, value: Value) {
+    sandbox.actor.settings.change(key, value, false).unwrap();
+}
+fn buff(sandbox: &mut Sandbox, name: &str, id: u32) {
+    let version = match name { "S_ABNORMALITY_BEGIN" => 4, "S_ABNORMALITY_REFRESH" => 2, _ => 1 };
+    let data = if version == 1 { json!({"target":111,"id":id}) } else { json!({"target":111,"id":id,"duration":1500,"stacks":1}) };
+    sandbox.packet(name, version, data, false);
+}
+/// Nothing is said before the chat has been open for two seconds.
+fn open_chat(sandbox: &mut Sandbox) {
+    drunk(sandbox, 2100);
+}
+fn say(sandbox: &mut Sandbox, line: &str) -> Vec<String> {
+    let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+    sandbox.runtime.clone().execute(&mut sandbox.dispatch, &args).unwrap();
+    let chat = sandbox.dispatch.opcode_for_name("S_PRIVATE_CHAT");
+    let said = std::mem::take(&mut sandbox.dispatch.emitted_packets).into_iter().filter(|packet| Some(packet.opcode) == chat);
+    said.map(|packet| {
+        let fields = sandbox.dispatch.parse_packet("S_PRIVATE_CHAT", Some(1), &packet.data).unwrap();
+        toolbox_native::game_model::value(&fields["message"]).as_str().unwrap().to_owned()
+    }).collect()
+}
+
+#[test]
+fn a_warriors_skill_without_its_chain_is_held_back_only_when_wanted() {
+    let Some(mut sandbox) = Sandbox::new() else { return; };
+    open_chat(&mut sandbox);
+    let all = [40100, 280100, 290100, 300100, 360100, 370100, 380100, 390100, 420100];
+    let again = |sandbox: &mut Sandbox| {
+        sandbox.actor.reset(&mut sandbox.dispatch, false, true).unwrap();
+        sandbox.shown();
+    };
+    for skill in all {
+        assert!(sandbox.press(skill), "{skill}: it is off at first");
+        again(&mut sandbox);
+    }
+    set(&sandbox, "warriorChainGuard", json!(true));
+    for skill in all {
+        assert!(!sandbox.press(skill), "{skill}");
+        assert_eq!(sandbox.shown(), [format!("S_CANNOT_START_SKILL {skill}")]);
+    }
+    // Reaping Slash and everything else work on their own.
+    for skill in [310100, 10100, 110100] {
+        assert!(sandbox.press(skill), "{skill}");
+        again(&mut sandbox);
+    }
+    // The skill before it goes on, and with the chain it is played as always.
+    sandbox.press(110100);
+    sandbox.stage(42, 0, 110100);
+    sandbox.shown();
+    assert!(sandbox.press(280100));
+    assert_eq!(sandbox.shown(), ["end 110100 type 4", "play 280130 part 0"]);
+    // The server played the slow one. That is counted once.
+    for stage in [0, 0, 1] { sandbox.stage(43, stage, 280100); }
+    let said = say(&mut sandbox, "wch");
+    assert!(said[0].contains("is ON. Held back: 9. Played slower by the server: 1."), "{said:?}");
+    say(&mut sandbox, "wch off");
+    again(&mut sandbox);
+    assert!(sandbox.press(280100));
+}
+
+#[test]
+fn a_held_back_skill_leaves_the_one_before_it_alone() {
+    let Some(mut sandbox) = Sandbox::new() else { return; };
+    set(&sandbox, "warriorChainGuard", json!(true));
+    sandbox.press(310100);
+    sandbox.stage(42, 0, 310100);
+    let before = sandbox.shown();
+    assert!(before[0].starts_with("play 310100"), "{before:?}");
+    sandbox.press(420100);
+    let shown = sandbox.shown();
+    assert!(shown == ["S_CANNOT_START_SKILL 420100"] || shown.iter().any(|line| line == "play 420130 part 0"), "{shown:?}");
+    assert_eq!(sandbox.actor.session.lock().unwrap().play.shown_here().is_some(), true);
+}
+
+#[test]
+fn the_fast_blade_draw_is_asked_for_once() {
+    let Some(mut sandbox) = Sandbox::new() else { return; };
+    // Counts how often the server is asked in 60 ms without an answer.
+    let asked = |sandbox: &mut Sandbox| {
+        sandbox.actor.reset(&mut sandbox.dispatch, false, true).unwrap();
+        sandbox.shown();
+        sandbox.press(280100);
+        sandbox.stage(42, 0, 280100);
+        buff(sandbox, "S_ABNORMALITY_BEGIN", 102010);
+        sandbox.shown();
+        assert!(sandbox.press(290900));
+        let played = sandbox.shown().pop().unwrap();
+        let again = sandbox.wait(60).iter().filter(|line| line.starts_with("C_START_SKILL")).count();
+        (played, again)
+    };
+    assert_eq!(asked(&mut sandbox), ("play 290930 part 0".into(), 2));
+    buff(&mut sandbox, "S_ABNORMALITY_BEGIN", 100801);
+    assert_eq!(asked(&mut sandbox), ("play 370130 part 0".into(), 0));
+    set(&sandbox, "warriorBladeRetry", json!(false));
+    assert_eq!(asked(&mut sandbox), ("play 370130 part 0".into(), 2));
+}
+
+#[test]
+fn an_old_end_never_takes_a_fresh_buff() {
+    let Some(mut sandbox) = Sandbox::new() else { return; };
+    let has = |sandbox: &Sandbox| sandbox.actor.has(&sandbox.actor.session.lock().unwrap().play, 104110);
+    let change = |sandbox: &Sandbox, work: &dyn Fn(&mut play::Play)| work(&mut sandbox.actor.session.lock().unwrap().play);
+    let lose = |sandbox: &Sandbox, delay| change(sandbox, &|play| sandbox.actor.lose_later(play, 104110, delay));
+    // A refresh from the server cancels the end that was planned for the old one.
+    buff(&mut sandbox, "S_ABNORMALITY_BEGIN", 104110);
+    lose(&sandbox, 50);
+    buff(&mut sandbox, "S_ABNORMALITY_REFRESH", 104110);
+    sandbox.wait(60);
+    assert!(has(&sandbox));
+    // Two ends: the first time counts.
+    lose(&sandbox, 20);
+    lose(&sandbox, 80);
+    sandbox.wait(21);
+    assert!(!has(&sandbox));
+    buff(&mut sandbox, "S_ABNORMALITY_END", 104110);
+    // The server only confirms what was given here, so its end stays planned.
+    change(&sandbox, &|play| sandbox.actor.gain(play, &json!({"104110":{"duration":1000}}), 1.0));
+    lose(&sandbox, 50);
+    buff(&mut sandbox, "S_ABNORMALITY_BEGIN", 104110);
+    assert!(has(&sandbox));
+    sandbox.wait(51);
+    assert!(!has(&sandbox));
+    // One that comes later doesn't bring the used one back until then.
+    change(&sandbox, &|play| sandbox.actor.gain(play, &json!({"104110":{"duration":1000,"processTime":100}}), 1.0));
+    assert!(!has(&sandbox));
+    sandbox.wait(100);
+    assert!(has(&sandbox));
+    // Nothing comes back after death.
+    change(&sandbox, &|play| sandbox.actor.gain(play, &json!({"555":{"duration":1000,"processTime":100}}), 1.0));
+    sandbox.packet("S_CREATURE_LIFE", 3, json!({"gameId":111,"alive":false}), false);
+    sandbox.wait(150);
+    assert!(!sandbox.actor.has(&sandbox.actor.session.lock().unwrap().play, 555));
+}
+
+/// Uses an item. True if the server gets it now.
+fn drink(sandbox: &mut Sandbox, item: u32, by_mod: bool) -> bool {
+    let data = json!({"gameId":111,"id":item,"dbid":77,"amount":1,"loc":{"x":1,"y":2,"z":3},"w":0.5,"unk4":true});
+    sandbox.packet("C_USE_ITEM", 3, data, by_mod).1.is_some()
+}
+/// The items that were sent, with everything that came with them.
+fn drunk(sandbox: &mut Sandbox, ms: u64) -> Vec<u64> {
+    let code = sandbox.dispatch.opcode_for_name("C_USE_ITEM").unwrap();
+    for _ in 0..ms {
+        let now = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+        sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+    }
+    std::mem::take(&mut sandbox.dispatch.emitted_packets).into_iter().filter(|packet| packet.opcode == code).map(|packet| {
+        assert!(packet.outgoing);
+        let fields = sandbox.dispatch.parse_packet("C_USE_ITEM", Some(3), &packet.data).unwrap();
+        assert_eq!((integer(&fields, "dbid"), &fields["w"]), (Some(77), &F::Angle(match fields["w"] { F::Angle(w) => w, _ => panic!() })));
+        integer(&fields, "id").unwrap()
+    }).collect()
+}
+
+#[test]
+fn potions_wait_until_a_warriors_chain_is_over() {
+    let Some(mut sandbox) = Sandbox::new() else { return; };
+    open_chat(&mut sandbox);
+    let parry = |sandbox: &mut Sandbox| buff(sandbox, "S_ABNORMALITY_BEGIN", 102010);
+    let parried = |sandbox: &mut Sandbox| buff(sandbox, "S_ABNORMALITY_END", 102010);
+    let waltz = |sandbox: &mut Sandbox| buff(sandbox, "S_ABNORMALITY_BEGIN", 104110);
+    let waltzed = |sandbox: &mut Sandbox| buff(sandbox, "S_ABNORMALITY_END", 104110);
+    parry(&mut sandbox);
+    assert!(drink(&mut sandbox, 6553, false), "It is off at first");
+    set(&sandbox, "warriorItemQueue", json!(true));
+    parried(&mut sandbox);
+    drunk(&mut sandbox, 200);
+    assert!(drink(&mut sandbox, 6553, false), "No chain");
+
+    // In Blade Waltz: until its buff ends. Pressed twice it is still one. Other items never wait.
+    waltz(&mut sandbox);
+    assert!(!drink(&mut sandbox, 6553, false));
+    assert!(!drink(&mut sandbox, 6553, false));
+    assert!(!drink(&mut sandbox, 7219, true), "From another mod, too");
+    assert!(drink(&mut sandbox, 130, false));
+    assert!(drunk(&mut sandbox, 300).is_empty());
+    waltzed(&mut sandbox);
+    assert_eq!(drunk(&mut sandbox, 0), [6553, 7219]);
+    // Or until the longest wait, counted from the first press.
+    waltz(&mut sandbox);
+    drink(&mut sandbox, 6553, false);
+    assert!(drunk(&mut sandbox, 900).is_empty());
+    waltz(&mut sandbox);
+    drink(&mut sandbox, 6553, false);
+    assert!(drunk(&mut sandbox, 199).is_empty());
+    assert_eq!(drunk(&mut sandbox, 2), [6553]);
+    waltzed(&mut sandbox);
+
+    // After a parry it also waits for the Blade Draw that follows a moment later.
+    parry(&mut sandbox);
+    drink(&mut sandbox, 6563, false);
+    parried(&mut sandbox);
+    assert!(drunk(&mut sandbox, 50).is_empty());
+    sandbox.stage(50, 0, 290930);
+    assert!(drunk(&mut sandbox, 300).is_empty());
+    sandbox.server_end(49, 290930, 0);
+    assert!(drunk(&mut sandbox, 1).is_empty(), "The end of another one");
+    sandbox.server_end(50, 290930, 0);
+    assert_eq!(drunk(&mut sandbox, 0), [6563]);
+    // Without one it is sent after that moment.
+    parry(&mut sandbox);
+    drink(&mut sandbox, 6563, false);
+    parried(&mut sandbox);
+    assert!(drunk(&mut sandbox, 98).is_empty());
+    assert_eq!(drunk(&mut sandbox, 3), [6563]);
+
+    // Dropped, never sent later: on cooldown, dead, or in another zone.
+    waltz(&mut sandbox);
+    drink(&mut sandbox, 6553, false);
+    sandbox.packet("S_START_COOLTIME_ITEM", 1, json!({"item":6553,"cooldown":10}), false);
+    waltzed(&mut sandbox);
+    assert!(drunk(&mut sandbox, 3000).is_empty());
+    waltz(&mut sandbox);
+    drink(&mut sandbox, 6553, false);
+    sandbox.packet("S_CREATURE_LIFE", 3, json!({"gameId":111,"alive":false}), false);
+    assert!(drunk(&mut sandbox, 3000).is_empty());
+    sandbox.packet("S_CREATURE_LIFE", 3, json!({"gameId":111,"alive":true}), false);
+
+    // Turned off, what waits is sent at once. Or it is dropped right away when that is wanted.
+    waltz(&mut sandbox);
+    drink(&mut sandbox, 6553, false);
+    say(&mut sandbox, "ngpot cancel on");
+    assert!(!drink(&mut sandbox, 6553, false));
+    waltzed(&mut sandbox);
+    assert!(drunk(&mut sandbox, 3000).is_empty());
+    say(&mut sandbox, "ngpot cancel off");
+    waltz(&mut sandbox);
+    drink(&mut sandbox, 6553, false);
+    let mut args = vec!["ngpot".to_owned(), "off".to_owned()];
+    sandbox.runtime.clone().execute(&mut sandbox.dispatch, &args).unwrap();
+    assert_eq!(drunk(&mut sandbox, 0), [6553]);
+    args[1] = "status".into();
+    assert!(say(&mut sandbox, "ngpot").iter().any(|line| line.contains("OFF")));
+    say(&mut sandbox, "ngpot wait parry 2500");
+    assert_eq!(sandbox.actor.settings.data_shared()["warriorParryWait"], 2500);
+    assert!(say(&mut sandbox, "ngpot wait bw 2500")[0].contains("100 to 2000"));
+}
+
+#[test]
+fn diagnostics_write_down_what_happened_around_a_mark() {
+    let Some(mut sandbox) = Sandbox::new() else { return; };
+    open_chat(&mut sandbox);
+    let folder = sandbox._directory.path().join("diagnostics");
+    assert!(say(&mut sandbox, "ngdiag mark")[0].contains("needs"));
+    assert!(!folder.exists());
+    assert!(say(&mut sandbox, "ngdiag on")[0].contains("ON"));
+    set(&sandbox, "warriorChainGuard", json!(true));
+    sandbox.press(420100);
+    sandbox.press(10100);
+    sandbox.stage(42, 0, 10100);
+    sandbox.packet("S_SYSTEM_MESSAGE", 1, json!({"message":"@1234\u{b}UserName\u{b}Secret"}), false);
+    buff(&mut sandbox, "S_ABNORMALITY_BEGIN", 104110);
+    drink(&mut sandbox, 6553, false);
+    // A server version that NGSP didn't play is found by itself.
+    sandbox.stage(43, 0, 400129);
+    assert!(say(&mut sandbox, "ngdiag mark too slow")[0].contains("Marked as number 1"));
+    sandbox.shown();
+    sandbox.wait(4000);
+    let status = say(&mut sandbox, "ngdiag");
+    // This version of the game has no C_USE_PREMIUM_SLOT.
+    assert!(status[0].contains("can't read: 1."), "{status:?}");
+    let read = |name: &str| -> Vec<Value> {
+        std::fs::read_to_string(folder.join(name)).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+    let lines = read("ngdiag-1.jsonl");
+    let count = |kind: &str| lines.iter().filter(|line| line["type"] == kind).count();
+    assert_eq!((count("session"), count("capture-start"), count("capture-end")), (1, 1, 1));
+    let reasons: Vec<_> = lines.iter().filter(|line| line["type"] == "trigger").map(|line| line["reason"].as_str().unwrap()).collect();
+    assert!(reasons.contains(&"RARE_SERVER_VARIANT") && reasons.contains(&"USER_MARK"), "{reasons:?}");
+    // Every packet once, and what was sent before the mark.
+    let numbers: Vec<_> = lines.iter().filter(|line| line["type"] == "event").map(|line| line["seq"].as_u64().unwrap()).collect();
+    assert!(numbers.len() > 8 && numbers.windows(2).all(|pair| pair[0] < pair[1]), "{numbers:?}");
+    let played = lines.iter().find(|line| line["packet"] == "S_ACTION_STAGE" && line["fake"] == true).unwrap();
+    assert_eq!(played["data"]["skill"]["id"], 10100);
+    let items = read("consumables/items-1.jsonl");
+    assert!(items.iter().any(|line| line["type"] == "guard" && line["requested"] == 420100 && line["input"].is_u64()));
+    assert!(items.iter().any(|line| line["packet"] == "C_USE_ITEM" && line["id"] == 6553));
+    let all = format!("{lines:?}{items:?}");
+    assert!(!all.contains("Secret") && !all.contains("UserName") && !all.contains("Fixture"));
+    // Off again, nothing more is written.
+    say(&mut sandbox, "ngdiag off");
+    let size = || std::fs::metadata(folder.join("ngdiag-1.jsonl")).unwrap().len();
+    let before = size();
+    sandbox.press(10100);
+    sandbox.wait(1000);
+    assert_eq!(size(), before);
 }

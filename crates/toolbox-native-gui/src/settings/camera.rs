@@ -104,6 +104,28 @@ pub(super) const SERVER_WAIT: Dial = Dial {
     hint: "Try 100 – 300",
     presets: &[("Default", 150.), ("Longer", 300.)],
 };
+pub(super) const WALTZ_WAIT: Dial = Dial {
+    key: "warriorWaltzWait",
+    label: "Longest Wait in Blade Waltz",
+    min: 100.,
+    max: 2000.,
+    step: 100.,
+    saved: Saved::Whole,
+    unit: " ms",
+    hint: "Try 800 – 1500",
+    presets: &[("Default", 1100.)],
+};
+pub(super) const PARRY_WAIT: Dial = Dial {
+    key: "warriorParryWait",
+    label: "Longest Wait After a Parry",
+    min: 100.,
+    max: 3000.,
+    step: 100.,
+    saved: Saved::Whole,
+    unit: " ms",
+    hint: "Try 1500 – 2500",
+    presets: &[("Default", 2200.)],
+};
 pub(super) const NOSTRUM_EVERY: Dial = Dial {
     key: "interval",
     label: "Time Between Checks",
@@ -149,7 +171,7 @@ pub(super) const AACOIN_THRESHOLD: Dial = Dial {
     presets: &[("Low", 400.), ("Default", 500.), ("Medium", 1000.), ("High", 1600.)],
 };
 /// Every number and the mod it belongs to.
-const DIALS: [(&str, &Dial); 11] = [
+const DIALS: [(&str, &Dial); 13] = [
     ("aacoin", &AACOIN_THRESHOLD),
     ("warrior-edge-ui", &EDGE_SIZE),
     ("auto-ice-lances", &LANCES_DISTANCE),
@@ -160,6 +182,8 @@ const DIALS: [(&str, &Dial); 11] = [
     ("auto-pet", &PET_FEED),
     ("broker-watcher", &BROKER_EVERY),
     ("ngsp_100", &SERVER_WAIT),
+    ("ngsp_100", &WALTZ_WAIT),
+    ("ngsp_100", &PARRY_WAIT),
     ("true-everful-nostrum", &NOSTRUM_EVERY),
 ];
 fn dials(module: &str) -> impl Iterator<Item = &'static Dial> + '_ {

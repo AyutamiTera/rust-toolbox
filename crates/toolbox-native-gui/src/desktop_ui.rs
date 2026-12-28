@@ -422,6 +422,15 @@ impl Focusable for Launcher {
         self.focus.clone()
     }
 }
+/// Starts the launcher. It waits for this process to end, then installs what is there and opens the app.
+fn open_after_this(install: &std::path::Path) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(install.join(toolbox_native::updates::LAUNCHER_FILE))
+        .arg("--after")
+        .arg(std::process::id().to_string())
+        .current_dir(install)
+        .spawn()
+}
+
 impl Launcher {
     pub fn new(mut controller: Controller, verification: bool, cx: &mut Context<Self>) -> Self {
         let hidden_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1046,15 +1055,9 @@ impl Launcher {
         if !self.finish_mod_settings_edit(cx) {
             return;
         }
-        if std::mem::take(&mut self.relaunch) {
-            // The launcher waits for this process to end, then installs.
-            let started = self.update_install.as_ref().map(|install| {
-                std::process::Command::new(install.join(toolbox_native::updates::LAUNCHER_FILE))
-                    .arg("--after")
-                    .arg(std::process::id().to_string())
-                    .current_dir(install)
-                    .spawn()
-            });
+        let restarts = std::mem::take(&mut self.relaunch);
+        if restarts {
+            let started = self.update_install.as_deref().map(open_after_this);
             if let Some(Err(error)) = started {
                 self.update_status = UpdateStatus::Failed(format!("Couldn't restart Rust Toolbox: {error}"));
                 cx.notify();
@@ -1062,6 +1065,11 @@ impl Launcher {
             }
         }
         self.closing = true;
+        let verification = self.tray.is_none();
+        if !verification {
+            tray::closes();
+        }
+        let install = self.update_install.clone();
         // Right away: ending the connection can take a moment.
         self.tcc_windows.stop();
         crate::mod_overlays::close(cx);
@@ -1080,6 +1088,11 @@ impl Launcher {
                     tcc.end();
                     if let Some(tray) = tray {
                         tray.shutdown();
+                    }
+                    if !restarts && !verification && tray::opened_again() {
+                        if let Some(install) = install {
+                            let _ = open_after_this(&install);
+                        }
                     }
                 })
                 .await;
@@ -1609,6 +1622,9 @@ impl Launcher {
                 | "achievement-tracker"
                 | "warrior-scythe-counter"
                 | "warrior-edge-ui"
+                | "skill-direction-warrior"
+                | "broker-checker"
+                | "no-more-auras"
                 | "battle-notify"
                 | "pinger.js"
                 | "preset-switch"
@@ -2135,6 +2151,9 @@ mod mod_index_tests {
             "achievement-tracker",
             "warrior-scythe-counter",
             "warrior-edge-ui",
+            "skill-direction-warrior",
+            "broker-checker",
+            "no-more-auras",
             "battle-notify",
             "pinger.js",
             "preset-switch",

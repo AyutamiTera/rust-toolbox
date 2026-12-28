@@ -223,6 +223,31 @@ fn macro_import_converts_all_presets_and_retires_only_exact_generated_helpers() 
         assert_eq!(fields["macro.repeat.1"], true);
         rule["original"] = fields[action_field][1].clone();
     }
+    // Conditions that the page doesn't touch keep everything, and an action keeps the skill it names.
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let selected = json!({"action":"keyTap","skill":"32","skillSubId":31,"delay":600,"enableIfSkillCooldown":"42","disableIfSkillCooldown":[36],
+        "cooldownCorrector":5000,"enableIfWarriorEdge":[9,10],"waitForAbnormality":"100801"});
+    doc["skills"]["1"]["onPress"] = json!([selected]);
+    doc["skills"]["1"]["onCast"] = json!([]);
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut rule = json!({"original":ui.macro_fields("Priest").unwrap()[action_field][0],"trigger":"onPress","action":"keyTap","key":"",
+        "stopOnNextCast":false,"delay":"600","skillSubId":"31","condition":"","abnormalityId":"","cooldown":"enableIfSkillCooldown","cooldownSkill":"42",
+        "cooldownCorrector":"5000","edge":"enableIfWarriorEdge","edgeValue":"9, 10","waitForAbnormality":"100801"});
+    let same = ui.set_macro_field("Priest", action_field, rule.clone()).unwrap();
+    let mut expected = selected;
+    expected["skillSubId"] = json!([31]);
+    assert_eq!(same[action_field][0]["action"], expected);
+    rule["original"] = same[action_field][0].clone();
+    for (name, bad) in [("edgeValue", "ten"), ("cooldownSkill", "0"), ("cooldownCorrector", "-1"), ("waitForAbnormality", "beer")] {
+        let mut invalid = rule.clone();
+        invalid[name] = json!(bad);
+        assert!(ui.set_macro_field("Priest", action_field, invalid).is_err(), "{name}");
+    }
+    for (name, value) in [("edge", "disableIfWarriorEdge"), ("edgeValue", "0"), ("cooldown", ""), ("cooldownCorrector", ""), ("waitForAbnormality", ""), ("key", "F2")] {
+        rule[name] = json!(value);
+    }
+    let changed = ui.set_macro_field("Priest", action_field, rule).unwrap();
+    assert_eq!(changed[action_field][0]["action"], json!({"action":"keyTap","key":"F2","skillSubId":[31],"delay":600,"disableIfWarriorEdge":0}));
     let revision = toolbox_native::ports::revisions();
     for file in records
         .iter()

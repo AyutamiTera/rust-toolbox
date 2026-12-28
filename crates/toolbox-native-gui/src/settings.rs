@@ -138,12 +138,13 @@ fn field_label(module: &str, key: &str) -> String {
     let switches: &[&[cards::Switch]] = match module {
         "fps-utils" => &fps::SWITCHES,
         "tera-guide" => &[&guide::SWITCHES],
-        "ngsp_100" => &[ngsp::SWITCHES],
+        "ngsp_100" => &[ngsp::SWITCHES, ngsp::SKILLS, ngsp::POTIONS],
         "true-everful-nostrum" => &[nostrum::SWITCHES],
         "achievement-tracker" => &[achievements::SWITCHES],
         "auto-ice-lances" => &[auto_ice_lances::SWITCHES],
         "warrior-scythe-counter" => &[scythe::SWITCHES],
         "pinger.js" => &[pinger::SWITCHES],
+        "skill-direction-warrior" => &direction::SWITCHES,
         _ => &[],
     };
     let switch = switches.iter().copied().flatten().find(|(name, ..)| *name == key);
@@ -155,6 +156,8 @@ fn field_label(module: &str, key: &str) -> String {
         "true-everful-nostrum" if key == nostrum::CHOICE => Some(nostrum::CHOICE_TITLE),
         "priest-colors" if key == priest::CHOICE => Some(priest::CHOICE_TITLE),
         "warrior-edge-ui" => edge::saved_label(key),
+        "no-more-auras" => auras::saved_label(key),
+        "skill-direction-warrior" => direction::saved_label(key).or_else(|| switch.map(|(_, title, _)| *title)),
         _ => switch.map(|(_, title, _)| *title),
     }
     .or_else(|| camera::dial(module, key).map(|dial| dial.label))
@@ -583,6 +586,9 @@ impl SettingsWindow {
         if self.id == "translate-chat-ai" {
             return translate_ai::field(&self.data, key);
         }
+        if self.id == "skill-direction-warrior" {
+            return direction::field(&self.data, key);
+        }
         self.class_fields.get(key).or_else(|| self.data.get(key))
     }
 
@@ -614,6 +620,8 @@ impl SettingsWindow {
                     c.guide_action(&action)
                 } else if self.id == "translate-chat-ai" {
                     c.edit_translate_ai(key, |data| toolbox_native::translate_ai::options::set(data, key, value))
+                } else if direction::is_option(&self.id, key) {
+                    c.set_skill_direction(key, value == true)
                 } else {
                     c.set_setting(&self.id, key, value)
                 }
@@ -875,7 +883,7 @@ impl SettingsWindow {
     ) -> gpui::AnyElement {
         let p = self.colors;
         let skill_key = key.starts_with("macro.key.");
-        let compact = matches!(self.id.as_str(), "ping-remover-legacy" | "fps-utils" | "tera-guide" | "ngsp_100" | "true-everful-nostrum" | "translate-chat" | "translate-chat-ai" | "achievement-tracker" | "auto-ice-lances" | "warrior-scythe-counter" | "pinger.js")
+        let compact = matches!(self.id.as_str(), "ping-remover-legacy" | "fps-utils" | "tera-guide" | "ngsp_100" | "true-everful-nostrum" | "translate-chat" | "translate-chat-ai" | "achievement-tracker" | "auto-ice-lances" | "warrior-scythe-counter" | "pinger.js" | "skill-direction-warrior")
             || skill_key
             || key.starts_with("macro.repeat.")
             || key.starts_with("macro.active.");
@@ -1200,6 +1208,7 @@ impl SettingsWindow {
 }
 mod aacoin;
 mod achievements;
+mod auras;
 mod auto_ice_lances;
 mod edge;
 mod scythe;
@@ -1209,9 +1218,11 @@ mod macro_page;
 pub(crate) use key_capture::pressed_key;
 mod boss_cards;
 mod broker;
+mod broker_checker;
 mod camera;
 mod cards;
 mod classes;
+mod direction;
 mod fps;
 mod guide;
 mod ngsp;
@@ -1239,6 +1250,9 @@ impl SettingsWindow {
             "auto-ice-lances" => "Salchy Auto Ice Lances".to_string(),
             "warrior-scythe-counter" => "Warrior Scythe Counter".to_string(),
             "warrior-edge-ui" => "Warrior Edge UI".to_string(),
+            "skill-direction-warrior" => "Skill Direction Warrior".to_string(),
+            "no-more-auras" => "No More Auras".to_string(),
+            "broker-checker" => "Broker Checker".to_string(),
             "battle-notify" => "Battle Notify".to_string(),
             "pinger.js" => "Pinger".to_string(),
             "tera-guide" => "TERA Guide".to_string(),
@@ -1266,6 +1280,9 @@ impl SettingsWindow {
             "battle-notify" => "Tells you in game when a skill is ready, a buff runs out, and more. Changes work right away.",
             "pinger.js" => "Shows your ping in game, and tells you how good your connection is.",
             "warrior-edge-ui" => "Shows your Warrior's edge in a small window over the game. Changes show in game right away.",
+            "skill-direction-warrior" => "Turns three Warrior skills to where you hold W, A, S or D. Changes work right away.",
+            "no-more-auras" => "Hides the bright glow of some buffs. Changes show in game right away.",
+            "broker-checker" => "Finds weapons and armor with the support options you want in a broker search.",
             "priest-colors" => "Gives the Priest's skills new colors. Only you see them.",
             "emulator-swapper" => "Turns on Ping Remover or NGSP for you, depending on the class you log in to.",
             "camera-control" => "Changes show in game right away. Your settings stay on, even after you die or change area.",
@@ -1432,6 +1449,7 @@ impl Render for SettingsWindow {
             "fps-utils" => keys.extend(fps::BOXES.map(str::to_owned)),
             "battle-notify" => keys.extend(notify::BOXES.map(str::to_owned)),
             "translate-chat-ai" => keys.extend(translate_ai::focus_keys()),
+            "skill-direction-warrior" => keys.extend(direction::focus_keys()),
             "tera-guide" => keys.extend([guide::SEARCH, guide::SPEAK].map(str::to_owned)),
             "ping-remover-legacy" => {
                 if self.block_panel.is_some_and(|plugin| self.data[plugin]["enabled"] != true) {
@@ -1551,6 +1569,9 @@ impl SettingsWindow {
             "auto-ice-lances" => Some(self.auto_ice_lances_section(on, cx)),
             "warrior-scythe-counter" => Some(self.scythe_section(on, cx)),
             "warrior-edge-ui" => Some(self.edge_section(loaded(&self.id), cx)),
+            "skill-direction-warrior" => Some(self.direction_section(on, cx)),
+            "no-more-auras" => Some(self.auras_section(loaded(&self.id), cx)),
+            "broker-checker" => Some(self.checker_section(loaded(&self.id), cx)),
             "battle-notify" => Some(self.notify_section(loaded(&self.id), cx)),
             "pinger.js" => Some(self.pinger_section(on, by_chat, cx)),
             "emulator-swapper" => {

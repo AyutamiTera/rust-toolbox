@@ -188,6 +188,9 @@ impl Drop for SorcPendingClaim<'_> {
         }
     }
 }
+/// The server gives the buffs of Windsong up to 35 ms after it starts, and it may only start on the
+/// first repeat 20 ms later. The next skill must not stop it before that, or only the cooldown is left.
+const WINDSONG_BUFF: f64 = 60.;
 // Cyclone (including its granted spins) uses the original PR charge,
 // deferred input and retry paths. Other Berserker skills retain ownership.
 pub(super) fn tracks_replies(job: u32, skill: u32) -> bool {
@@ -2283,6 +2286,11 @@ impl Emulator {
         if !action.in_action {
             let elapsed = self.host.now() as f64 - action.last_end_time;
             delay -= if elapsed.is_nan() { 0. } else { elapsed };
+        } else if self.host.kernel.library.job() == 5
+            && action.last_stage_skill / 10000 == 35
+            && !plan.has("failed")
+        {
+            delay = delay.max(WINDSONG_BUFF - (self.host.now() as f64 - action.last_stage_time) + margin);
         }
         let delay = if prompt {
             delay.ceil()

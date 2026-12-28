@@ -38,42 +38,101 @@ pub(super) fn enable_skill(skill: &mut Value) {
     skill["enabled"] = json!(true);
 }
 
-fn set_condition(action: &mut Value, edit: &Value) -> Result<()> {
-    let Some(mode) = edit.get("condition") else {
+/// One of two opposite conditions, with the numbers it is about.
+struct Choice {
+    /// What the page calls the choice and the numbers.
+    mode: &'static str,
+    numbers: &'static str,
+    names: [&'static str; 2],
+    least: u32,
+    wrong: &'static str,
+}
+const CHOICES: [Choice; 3] = [
+    Choice {
+        mode: "condition",
+        numbers: "abnormalityId",
+        names: ["enableIfAbnormality", "disableIfAbnormality"],
+        least: 1,
+        wrong: "Enter a positive abnormality ID. Separate multiple IDs with commas.",
+    },
+    Choice {
+        mode: "cooldown",
+        numbers: "cooldownSkill",
+        names: ["enableIfSkillCooldown", "disableIfSkillCooldown"],
+        least: 1,
+        wrong: "Enter the number of the skill, like 42. Separate several with commas.",
+    },
+    Choice {
+        mode: "edge",
+        numbers: "edgeValue",
+        names: ["enableIfWarriorEdge", "disableIfWarriorEdge"],
+        least: 0,
+        wrong: "Enter how much edge, like 10. Separate several with commas.",
+    },
+];
+fn numbers(value: &Value) -> Option<Vec<u32>> {
+    let number = |value: &Value| value.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| value.as_str()?.trim().parse().ok());
+    match value {
+        Value::Array(list) => list.iter().map(number).collect(),
+        value => Some(vec![number(value)?]),
+    }
+}
+
+fn set_choice(action: &mut Value, edit: &Value, choice: &Choice) -> Result<()> {
+    let Some(mode) = edit.get(choice.mode) else {
         return Ok(());
     };
-    let name = mode.as_str().context("Invalid abnormality condition.")?;
+    let name = mode.as_str().context("Invalid condition.")?;
     ensure!(
-        matches!(name, "" | "enableIfAbnormality" | "disableIfAbnormality"),
-        "Choose one abnormality condition."
+        name.is_empty() || choice.names.contains(&name),
+        "Choose one condition."
     );
     let ids = if name.is_empty() {
         None
     } else {
-        let ids =
-            edit["abnormalityId"]
-                .as_str()
-                .unwrap_or_default()
-                .split(',')
-                .map(|id| {
-                    id.trim().parse::<u32>().ok().filter(|n| *n > 0).context(
-                        "Enter a positive abnormality ID. Separate multiple IDs with commas.",
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?;
-        Some(if ids.len() == 1 && action[name].is_string() {
+        let ids = edit[choice.numbers]
+            .as_str()
+            .unwrap_or_default()
+            .split(',')
+            .map(|id| id.trim().parse::<u32>().ok().filter(|n| *n >= choice.least).context(choice.wrong))
+            .collect::<Result<Vec<_>>>()?;
+        Some(ids)
+    };
+    // The page shows one of the two. An untouched one stays as it is, and so does the other.
+    let shown = choice.names.into_iter().find(|name| !action[*name].is_null());
+    if shown.unwrap_or("") == name && ids.as_ref().is_none_or(|ids| numbers(&action[name]).as_ref() == Some(ids)) {
+        return Ok(());
+    }
+    let ids = ids.map(|ids| {
+        if ids.len() == 1 && action[name].is_string() {
             json!(ids[0].to_string())
         } else if ids.len() == 1 {
             json!(ids[0])
         } else {
             json!(ids)
-        })
-    };
+        }
+    });
     let fields = action.as_object_mut().unwrap();
-    fields.remove("enableIfAbnormality");
-    fields.remove("disableIfAbnormality");
+    for name in choice.names {
+        fields.remove(name);
+    }
     if let Some(ids) = ids {
         fields.insert(name.to_owned(), ids);
+    }
+    Ok(())
+}
+/// A number that is left out when its field is empty.
+fn set_number(action: &mut Value, edit: &Value, name: &str, wrong: &'static str) -> Result<()> {
+    let Some(text) = edit.get(name).and_then(Value::as_str).map(str::trim) else {
+        return Ok(());
+    };
+    if text.is_empty() {
+        action.as_object_mut().unwrap().remove(name);
+        return Ok(());
+    }
+    let number = text.parse::<u32>().ok().filter(|n| (1..=i32::MAX as u32).contains(n)).context(wrong)?;
+    if numbers(&action[name]) != Some(vec![number]) {
+        action[name] = json!(number);
     }
     Ok(())
 }
@@ -127,10 +186,20 @@ pub(super) fn edit(skill: &mut Value, edit: &Value) -> Result<()> {
             "Choose a stop condition."
         );
         action["action"] = json!(kind);
-        action["key"] = binding(&edit["key"])?;
-        action.as_object_mut().unwrap().remove("skill");
-        action["stopOnNextCast"] = edit["stopOnNextCast"].clone();
-        set_condition(&mut action, edit)?;
+        // An action can name a skill instead of a key. It keeps it until a key is chosen.
+        if action["skill"].is_null() || !edit["key"].as_str().unwrap_or_default().trim().is_empty() {
+            action["key"] = binding(&edit["key"])?;
+            action.as_object_mut().unwrap().remove("skill");
+        }
+        // Without it, a conditional block of the warrior ends with its cast.
+        if edit["stopOnNextCast"] == true || !action["stopOnNextCast"].is_null() || kind != "keyTap" {
+            action["stopOnNextCast"] = edit["stopOnNextCast"].clone();
+        }
+        for choice in &CHOICES {
+            set_choice(&mut action, edit, choice)?;
+        }
+        set_number(&mut action, edit, "waitForAbnormality", "Enter the ID of the buff to wait for, or leave it empty.")?;
+        set_number(&mut action, edit, "cooldownCorrector", "Enter how many milliseconds the hit cuts off the cooldown, or leave it empty.")?;
         action["delay"] = millis(edit, "delay", 0)?;
         for name in ["duration", "interval"] {
             if kind == "keyRepeat" {

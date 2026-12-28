@@ -1012,6 +1012,54 @@
                         "reason":  "Native port of Salchy Auto Ice Lances 1.0.0 with boss aiming",
                         "commandPrefix":  "Salchy Auto Ice Lances",
                         "reloadable":  true
+                    },
+                    {
+                        "id":  "skill-direction-warrior",
+                        "enabled":  false,
+                        "implementation":  "native-fixture",
+                        "sourceHash":  "b86c76b1b98128f8786e3ac55ed2625382079b83d7bf874ec2f2b0f23151ec33",
+                        "settingsHash":  "b0c97f4e271c47bf1c7a64ffcdf20a866304913fcfee141dc11b5732798cc455",
+                        "dependencies":  [
+                                             "tera-game-state"
+                                         ],
+                        "conflicts":  [
+
+                                      ],
+                        "reason":  "Exact executable source revision recognized; native fixture coverage, gameplay qualification pending",
+                        "commandPrefix":  "Skill Direction Warrior",
+                        "reloadable":  true
+                    },
+                    {
+                        "id":  "broker-checker",
+                        "enabled":  false,
+                        "implementation":  "native-fixture",
+                        "sourceHash":  "e62667425c98e14c095ca68f4900e485aa53f5e340617b071555ee69c006747f",
+                        "settingsHash":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                        "dependencies":  [
+                                             "tera-game-state"
+                                         ],
+                        "conflicts":  [
+
+                                      ],
+                        "reason":  "Exact executable source revision recognized; native fixture coverage, gameplay qualification pending",
+                        "commandPrefix":  "Broker Checker",
+                        "reloadable":  false
+                    },
+                    {
+                        "id":  "no-more-auras",
+                        "enabled":  false,
+                        "implementation":  "native-fixture",
+                        "sourceHash":  "4f366d4fec42946d6284e03d90a4396c2491b2f238a3fb3bfac4b33d4a926551",
+                        "settingsHash":  "0eca8b44dc46a8c6ef10fd90941ef409667e2b69fee5858bc36b011f78229a7a",
+                        "dependencies":  [
+                                             "tera-game-state"
+                                         ],
+                        "conflicts":  [
+
+                                      ],
+                        "reason":  "Exact executable source revision recognized; native fixture coverage, gameplay qualification pending",
+                        "commandPrefix":  "Auras",
+                        "reloadable":  true
                     }
                 ]
 }

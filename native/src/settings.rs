@@ -333,7 +333,10 @@ impl Settings {
                 (Some(crate::preset_switch::options::VERSION), crate::preset_switch::options::defaults())
             }
             crate::emulator_swapper::ID => (None, crate::emulator_swapper::defaults()),
+            crate::skill_direction::ID => (Some(crate::skill_direction::VERSION), crate::skill_direction::defaults()),
+            crate::no_more_auras::ID => (Some(crate::no_more_auras::VERSION), crate::no_more_auras::defaults()),
             crate::tcc::ID => (None, serde_json::from_str(crate::tcc::SETTINGS)?),
+            crate::broker_checker::ID => (None, crate::broker_checker::defaults()),
             "broker-watcher" => (None, crate::broker_watcher::defaults()),
             _ => anyhow::bail!("No native settings schema for {id}"),
         };
@@ -410,6 +413,8 @@ impl Settings {
                                         saved["data"].take(),
                                     );
                                 }
+                                // Read by its own rules below.
+                                crate::skill_direction::ID | crate::no_more_auras::ID => {}
                                 crate::camera_control::ID => {
                                     saved["data"] = crate::camera_control::migrate(previous, saved["data"].take())?;
                                 }
@@ -552,6 +557,12 @@ impl Settings {
         // Normalize only the known envelope version; keep every other field.
         if let Some(version) = version {
             document["version"] = json!(version);
+        }
+        if id == crate::no_more_auras::ID {
+            document["data"] = crate::no_more_auras::migrate(document["data"].take());
+        }
+        if id == crate::skill_direction::ID {
+            document["data"] = crate::skill_direction::migrate(&document["data"]);
         }
         let envelope = version.is_some();
         let inner = if envelope {

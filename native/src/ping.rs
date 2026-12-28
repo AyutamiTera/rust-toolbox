@@ -27,7 +27,37 @@ pub struct State {
     faked: HashMap<(&'static str, u32), u64>,
     skill_cache: Option<u32>,
     timer: Option<u64>,
-    started: Option<u64>,
+    asked: Asked,
+}
+/// The questions the server hasn't answered yet, the oldest first. An answer doesn't say which one
+/// it belongs to, so it only counts when there was no other question at the same time.
+#[derive(Default)]
+struct Asked(Vec<Question>);
+struct Question {
+    at: u64,
+    counts: bool,
+}
+/// After this time an answer isn't expected any more.
+const LOST: u64 = 6000;
+impl Asked {
+    fn waiting(&self, now: u64) -> bool {
+        self.0.iter().any(|question| now.saturating_sub(question.at) < LOST)
+    }
+    fn ask(&mut self, now: u64) {
+        self.0.retain(|question| now.saturating_sub(question.at) < LOST);
+        let counts = self.0.is_empty();
+        if !counts {
+            self.spoil();
+        }
+        self.0.push(Question { at: now, counts });
+    }
+    /// The answers still come, but they say nothing about the ping.
+    fn spoil(&mut self) {
+        self.0.iter_mut().for_each(|question| question.counts = false);
+    }
+    fn answer(&mut self) -> Option<Question> {
+        (!self.0.is_empty()).then(|| self.0.remove(0))
+    }
 }
 /// How to measure: Ping Remover's settings, or these for a mod that has none for it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,7 +101,7 @@ pub struct Ping {
 }
 // Only a matching game response establishes a prediction baseline.
 fn measured_rtt(started: Option<u64>, now: u64) -> Option<u64> {
-    now.checked_sub(started?).filter(|ms| (1..6000).contains(ms))
+    now.checked_sub(started?).filter(|ms| (1..LOST).contains(ms))
 }
 fn action_jitter(elapsed: u64, ping: f64, limit: f64) -> Option<f64> {
     let extra = elapsed as f64 - ping;
@@ -88,6 +118,31 @@ fn only_matched_game_pongs_establish_the_jitter_baseline() {
     assert_eq!(action_jitter(157, ping, 350.), Some(1.));
     assert_eq!(action_jitter(155, ping, 350.), None);
     assert_eq!(action_jitter(600, ping, 350.), None);
+}
+
+#[test]
+fn an_answer_only_counts_when_it_is_clear_what_it_answers() {
+    let mut asked = Asked::default();
+    let answer = |asked: &mut Asked| asked.answer().map(|question| (question.at, question.counts));
+    asked.ask(100);
+    assert!(asked.waiting(200));
+    assert_eq!(answer(&mut asked), Some((100, true)));
+    assert_eq!(answer(&mut asked), None);
+    // Two at once: neither counts, but the one after them does.
+    asked.ask(200);
+    asked.ask(250);
+    assert_eq!((answer(&mut asked), answer(&mut asked)), (Some((200, false)), Some((250, false))));
+    asked.ask(300);
+    assert_eq!(answer(&mut asked), Some((300, true)));
+    // An answer from the zone before.
+    asked.ask(400);
+    asked.spoil();
+    assert_eq!(answer(&mut asked), Some((400, false)));
+    // One that got lost doesn't stop it.
+    asked.ask(1000);
+    assert!(!asked.waiting(7000));
+    asked.ask(7000);
+    assert_eq!(answer(&mut asked), Some((7000, true)));
 }
 
 impl Ping {
@@ -108,7 +163,7 @@ impl Ping {
                 faked: HashMap::new(),
                 skill_cache: None,
                 timer: None,
-                started: None,
+                asked: Asked::default(),
             }),
             ping_bits: AtomicU64::new(ping.to_bits()),
             avg_bits: AtomicU64::new(ping.to_bits()),
@@ -217,8 +272,7 @@ impl Ping {
         // Keep a watchdog even if a response is lost. Pinger's probes
         // normally supply samples first and reschedule this fallback.
         self.schedule(6000)?;
-        let started = self.state.lock().unwrap().started;
-        if started.is_some_and(|t| (self.clock)().saturating_sub(t) < 6000) {
+        if self.state.lock().unwrap().asked.waiting((self.clock)()) {
             return Ok(());
         }
         crate::packet::send(dispatch, "C_REQUEST_GAMESTAT_PING", 1, json!({}))?;
@@ -248,7 +302,7 @@ impl Ping {
                 HookOptions::default(),
                 move |_, _, _, _, _, _| {
                     state.cancel();
-                    state.state.lock().unwrap().started = None;
+                    state.state.lock().unwrap().asked.spoil();
                     R::Pass
                 },
             )?;
@@ -285,7 +339,7 @@ impl Ping {
                     );
                     R::Silenced
                 } else {
-                    state.state.lock().unwrap().started = Some((state.clock)());
+                    state.state.lock().unwrap().asked.ask((state.clock)());
                     R::Pass
                 }
             },
@@ -304,7 +358,10 @@ impl Ping {
                 once: false,
             },
             move |_, _, _, _, _, _| {
-                let started = state.state.lock().unwrap().started.take();
+                let Some(question) = state.state.lock().unwrap().asked.answer() else {
+                    return R::Pass;
+                };
+                let started = question.counts.then_some(question.at);
                 let Some(rtt) = measured_rtt(started, (state.clock)()) else {
                     return R::Pass;
                 };
@@ -513,7 +570,7 @@ impl Drop for Measuring {
         self.ping.cancel();
         *self.slot.lock().unwrap() = None;
         // An answer may come while nothing measures, so the open question isn't kept.
-        let state = State { started: None, ..std::mem::take(&mut *self.ping.state.lock().unwrap()) };
+        let state = State { asked: Asked::default(), ..std::mem::take(&mut *self.ping.state.lock().unwrap()) };
         *self.cache.lock().unwrap() = Some(state);
     }
 }

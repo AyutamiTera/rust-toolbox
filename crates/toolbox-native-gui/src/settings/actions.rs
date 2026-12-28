@@ -2,13 +2,19 @@ use super::*;
 use serde_json::json;
 
 const CONDITIONS: [&str; 2] = ["enableIfAbnormality", "disableIfAbnormality"];
-pub(super) const INPUTS: [(&str, &str, &str); 6] = [
+const COOLDOWNS: [&str; 2] = ["enableIfSkillCooldown", "disableIfSkillCooldown"];
+const EDGES: [&str; 2] = ["enableIfWarriorEdge", "disableIfWarriorEdge"];
+pub(super) const INPUTS: [(&str, &str, &str); 10] = [
     ("key", "Triggered Key on Action", "e.g. F2"),
     ("skillSubId", "Skill Sub-ID", "(optional)"),
     ("duration", "Duration of Key Repeats (ms)", "500"),
     ("interval", "Interval of Key Repeats (ms)", "20"),
     ("delay", "Delay before Action Starts (ms)", "0"),
     ("abnormalityId", "Buff ID", "Enter ID"),
+    ("waitForAbnormality", "Wait for Buff ID", "(optional)"),
+    ("cooldownSkill", "Skill Number", "e.g. 42"),
+    ("cooldownCorrector", "Hit Shortens Cooldown by (ms)", "(optional)"),
+    ("edgeValue", "Edge", "e.g. 10"),
 ];
 
 pub(super) struct Editor {
@@ -20,6 +26,10 @@ pub(super) struct Editor {
     pub(super) repeat: bool,
     pub(super) stop: bool,
     pub(super) condition: Option<usize>,
+    pub(super) cooldown: Option<usize>,
+    pub(super) edge: Option<usize>,
+    /// The rarer conditions are shown.
+    pub(super) more: bool,
     pub(super) inputs: [Entity<TextField>; INPUTS.len()],
     pub(super) error: Option<String>,
     pub(super) confirm_remove: bool,
@@ -52,12 +62,14 @@ impl Editor {
         cx: &mut Context<SettingsWindow>,
     ) -> Self {
         let action = &original["action"];
-        let condition = CONDITIONS.iter().position(|key| !action[*key].is_null());
+        let shown = |names: [&str; 2]| names.iter().position(|key| !action[*key].is_null());
+        let (condition, cooldown, edge) = (shown(CONDITIONS), shown(COOLDOWNS), shown(EDGES));
         let inputs = INPUTS.map(|(name, _, placeholder)| {
-            let name = if name == "abnormalityId" {
-                condition.map(|i| CONDITIONS[i]).unwrap_or(name)
-            } else {
-                name
+            let name = match name {
+                "abnormalityId" => condition.map_or(name, |i| CONDITIONS[i]),
+                "cooldownSkill" => cooldown.map_or(name, |i| COOLDOWNS[i]),
+                "edgeValue" => edge.map_or(name, |i| EDGES[i]),
+                name => name,
             };
             let text = input_text(&action[name], name);
             let input = cx.new(|cx| {
@@ -90,6 +102,9 @@ impl Editor {
                 .is_some_and(|s| s.eq_ignore_ascii_case("keyRepeat")),
             stop: action["stopOnNextCast"] == true,
             condition,
+            more: cooldown.is_some() || edge.is_some() || !action["waitForAbnormality"].is_null(),
+            cooldown,
+            edge,
             original,
             initial: Value::Null,
             inputs,
@@ -108,12 +123,16 @@ impl Editor {
             "action": if self.repeat { "keyRepeat" } else { "keyTap" },
             "stopOnNextCast": self.stop,
             "condition": self.condition.map(|idx| CONDITIONS[idx]).unwrap_or(""),
+            "cooldown": self.cooldown.map(|idx| COOLDOWNS[idx]).unwrap_or(""),
+            "edge": self.edge.map(|idx| EDGES[idx]).unwrap_or(""),
         });
         for ((name, _, _), field) in INPUTS.iter().zip(&self.inputs) {
             data[*name] = json!(field.read(cx).text.trim());
         }
-        if self.condition.is_none() {
-            data["abnormalityId"] = json!("");
+        for (choice, numbers) in [(self.condition, "abnormalityId"), (self.cooldown, "cooldownSkill"), (self.edge, "edgeValue")] {
+            if choice.is_none() {
+                data[numbers] = json!("");
+            }
         }
         data
     }

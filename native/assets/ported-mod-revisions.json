@@ -1617,5 +1617,62 @@
     },
     "label": "Preset Switch",
     "packageSha256": null
+  },
+  "skill-direction-warrior": {
+    "files": {
+      "direction.js": "b5d9fe4eb42c840c6a9603ce0af2ef08fa310ba3fd78ce426b6c3cfc6f024c7e",
+      "index.js": "8148e4e0e73fd47a5797faeb808eccd9cf191885d4740521b5c0b15756fbda3c",
+      "keyboard.ahk": "534b48ad681004128ee21d872722f35de4ce53272c3d09fa1fc9ac7c108afbfb",
+      "keyboard.js": "0760d7476d37dd841a3f42e14d543508e4a8e76a6516f9bf6205638aa6e401c2",
+      "settings_migrator.js": "cf7df51f8cd3eb78dc93fcdcc775a7339a4d13f549d52d60b28863ce0cfd259f",
+      "skills.js": "d3dbc9f0a878579923242cf03af1d721bacae38bee2adf6641fb56829ba8a809"
+    },
+    "options": {
+      "cliName": "Skill Direction Warrior",
+      "guiName": "Skill Direction Warrior",
+      "settingsVersion": 3,
+      "settingsFile": "config.json",
+      "settingsMigrator": "settings_migrator.js"
+    },
+    "label": "Skill Direction Warrior",
+    "packageSha256": null
+  },
+  "broker-checker": {
+    "files": {
+      "broker.js": "5c4db208c23cc0ca3ae5232efeefbe0d9996ed841db055aa06a394bc00c5e4f5",
+      "catalog.js": "0cd7694ecdce864949f66ddc894c7f44c1a1450fb48ec492bbbe1bdece5d6ca1",
+      "filters.js": "b37e816022168ab1341ef0aad6ead868ca9a620fd871a2488765290c33dd1bb8",
+      "index.js": "eca16e204b90ca5a2e9b3aafb98a4ca7c9c0a100e272ab9cdb4569c6b7ac97c4",
+      "metadata.js": "bc6e44bdf1965488dff331fed1d3b8ad6bc9a79d1199ece0f7269878ee6dec00",
+      "panel.js": "e842d29d79aa781150b7777c0cc928c32bed89700b7a54d592cb39ea37d435a8",
+      "preload.js": "6a3e98e9a60e771882ba16fddb09fbccef150643a0f1ea0b437879521082028e",
+      "renderer.js": "17879af7c242d79faac15b8ad8fdeffdbe125ca73ee8d1f80850e3d828b5e836",
+      "test/run.js": "0c1c00849ba290d49e853210a9875e55acf1361f73ee70a0e525b2051d0ac837"
+    },
+    "options": {
+      "cliName": "Broker Checker",
+      "guiName": "Broker Checker"
+    },
+    "label": "Broker Checker",
+    "packageSha256": null
+  },
+  "no-more-auras": {
+    "files": {
+      "auras.js": "acb36e33d6595b75d8390917ad9d775d881ffb11c3afe6a66ae8db4ae5e2576f",
+      "index.js": "8fc1c73dac5df39e559cef834d43a25c7ce6157c646c939dce43978ca53ee31b",
+      "recorder.js": "7e87ee33e0cfea7c9077ea681ce38b6aa081d4a3bca3353774cbd09a07b412e6",
+      "settings.js": "3e3ed655b39566f09c543d18f37e057edc7ca8f1d69de4c9426c52f50568dbe8",
+      "test/run.js": "60669ccf5685111d662c3c9fca08d2690fcf1f195b489f2eddf213659b0d2b44",
+      "visuals.js": "683d21d33c63b1b0c348ad68e8e309676d1adf26a8e0b271803a1d048fb98daf"
+    },
+    "options": {
+      "cliName": "Auras",
+      "guiName": "No More Auras",
+      "settingsVersion": 2,
+      "settingsFile": "config.json",
+      "settingsMigrator": "settings.js"
+    },
+    "label": "No More Auras",
+    "packageSha256": null
   }
 }

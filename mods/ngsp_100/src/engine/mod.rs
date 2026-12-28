@@ -1,5 +1,7 @@
 //! NGSP's patch-100 prediction for the local player's skills.
 mod data;
+mod diagnostics;
+mod items;
 mod log;
 mod npc;
 mod play;
@@ -7,6 +9,7 @@ mod record;
 #[cfg(test)]
 mod tests;
 mod timing;
+mod warrior;
 
 use anyhow::{ensure, Context, Result};
 use data::{Rules, SkillBook};
@@ -57,6 +60,9 @@ struct Ngsp {
     ping: Arc<Ping>,
     settings: Arc<Settings>,
     log: log::Log,
+    counts: Mutex<warrior::Counts>,
+    items: items::Items,
+    diagnostics: diagnostics::Diagnostics,
     /// The skill that Macro Maker is sending right now, as [`replayed`] writes it.
     replay: Arc<AtomicU64>,
     session: Mutex<Session>,
@@ -279,6 +285,9 @@ pub(crate) fn install(
         settings,
         replay,
         log: log::Log::new(root.join("modules/ngsp_100/logs")),
+        counts: Mutex::default(),
+        items: items::Items::default(),
+        diagnostics: diagnostics::Diagnostics::new(root.join("modules/ngsp_100/logs/warrior-diagnostics")),
         owner: owner.clone(),
         runtime: runtime.clone(),
         clock,
@@ -491,7 +500,7 @@ impl Ngsp {
                                 }
                                 if let Some(id) = hdr.u32("id") {
                                     let _ = ngsp.handle(dispatch, name, |session, _| {
-                                        session.play.buff(id, name == "S_ABNORMALITY_END");
+                                        session.play.buff(id, name == "S_ABNORMALITY_END", (ngsp.clock)(), ngsp.timeout());
                                         P::Pass
                                     });
                                     return CowHookOutcome::Pass;
@@ -556,7 +565,7 @@ impl Ngsp {
                             }
                             _ => {
                                 if let Some(id) = integer(packet, "id") {
-                                    session.play.buff(id as u32, name == "S_ABNORMALITY_END");
+                                    session.play.buff(id as u32, name == "S_ABNORMALITY_END", (ngsp.clock)(), ngsp.timeout());
                                 }
                             }
                         }
@@ -631,6 +640,7 @@ impl Ngsp {
                 None
             },
         )?;
+        self.install_warrior(runtime, dispatch, &chat)?;
         self.install_cooldowns(runtime, dispatch)?;
         self.install_player_inputs(runtime, dispatch)?;
         let ngsp = self.clone();
@@ -720,13 +730,7 @@ impl Ngsp {
                 Some("on") => true,
                 Some("off") => false,
                 Some("ping") => {
-                    let (ping, jitter) = ngsp.ping.values();
-                    let line = if ping.is_finite() {
-                        format!("Ping {ping:.0} ms, jitter {:.0} ms.", jitter.max(0.0))
-                    } else {
-                        "Waiting for a ping sample.".into()
-                    };
-                    chat.message(dispatch, Some("NGSP"), &line)?;
+                    ngsp.say_ping(dispatch, &*chat)?;
                     return Ok(Value::Null);
                 }
                 Some("status") => {
@@ -757,6 +761,7 @@ impl Ngsp {
             ngsp.settings.change("enabled", json!(enabled), true)?;
             if !enabled {
                 ngsp.show(dispatch, |session, out| ngsp.stop(session, out, 6))?;
+                ngsp.release_items(dispatch);
             }
             chat.message(
                 dispatch,
@@ -774,7 +779,10 @@ impl Ngsp {
             owner,
             "toolbox.before_unload.ngsp_100",
             false,
-            move |_, dispatch, _| ngsp.show(dispatch, |session, out| ngsp.stop(session, out, 6)),
+            move |_, dispatch, _| {
+                ngsp.stop_diagnostics(dispatch);
+                ngsp.show(dispatch, |session, out| ngsp.stop(session, out, 6))
+            },
         )?;
         Ok(())
     }

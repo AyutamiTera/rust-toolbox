@@ -3,11 +3,15 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, HookFilter, HookOptions, RawHookOutcome,
+    Dispatch, FieldValue, HookFilter, HookOptions, RawHookOutcome,
 };
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
+
+fn number(event: &toolbox_plugin::api::Packet, name: &str) -> u64 {
+    event.get(name).and_then(FieldValue::as_u64).unwrap_or(0)
+}
 pub(crate) fn install(
     root: &Path,
     runtime: &mut Runtime,
@@ -118,31 +122,44 @@ pub(crate) fn install(
         state.command(dispatch, args)?;
         Ok(Value::Null)
     })?;
+    for name in ["game.me.die", "game.me.change_zone"] {
+        let state = engine.clone();
+        runtime.on(owner, name, false, move |_, _, _| {
+            state.drop_waits();
+            Ok(())
+        })?;
+    }
     engine.install_priest(runtime, dispatch)?;
     for (name, version) in [
         ("S_ACTION_STAGE", 9),
         ("S_START_COOLTIME_SKILL", 3),
         ("S_DECREASE_COOLTIME_SKILL", 3),
         ("S_ABNORMALITY_BEGIN", 4),
+        ("S_ABNORMALITY_REFRESH", 2),
+        ("S_ACTION_END", 5),
+        ("S_PLAYER_STAT_UPDATE", if dispatch.major_patch_version() >= 93 { 14 } else { 13 }),
     ] {
         let state = engine.clone();
         let layout = dispatch.flat_layout(name, Some(version)).ok().flatten();
         let f_game_id = layout.as_ref().and_then(|l| l.field("gameId"));
         let f_skill = layout.as_ref().and_then(|l| l.field("skill"));
         let f_cooldown = layout.as_ref().and_then(|l| l.field("cooldown"));
+        let f_target = layout.as_ref().and_then(|l| l.field("target"));
+        let f_id = layout.as_ref().and_then(|l| l.field("id"));
+        let f_edge = layout.as_ref().and_then(|l| l.field("edge"));
         runtime.hook_lazy_readonly(
             owner,
             dispatch,
             name,
             version,
             HookOptions {
-                order: if name == "S_ACTION_STAGE" {
+                order: if matches!(name, "S_ACTION_STAGE" | "S_ACTION_END") {
                     f64::NEG_INFINITY
                 } else {
                     f64::INFINITY
                 },
                 filter: HookFilter {
-                    fake: if matches!(name, "S_ACTION_STAGE" | "S_ABNORMALITY_BEGIN") {
+                    fake: if matches!(name, "S_ACTION_STAGE" | "S_ACTION_END" | "S_ABNORMALITY_BEGIN" | "S_PLAYER_STAT_UPDATE") {
                         None
                     } else {
                         Some(false)
@@ -153,7 +170,20 @@ pub(crate) fn install(
             },
             move |dispatch, view, fake, _| {
                 let result = match name {
-                    "S_ABNORMALITY_BEGIN" => {
+                    "S_ABNORMALITY_BEGIN" | "S_ABNORMALITY_REFRESH" => {
+                        let known = f_target.zip(f_id).zip(view.flat()).and_then(|((target, id), reader)| Some((reader.read_u64(target)?, reader.read_field(id)?.as_u64()?)));
+                        let buff = match known {
+                            Some(known) => Ok(known),
+                            None => view.parsed(dispatch).map(|event| (number(event, "target"), number(event, "id"))),
+                        };
+                        if !fake {
+                            if let Err(error) = buff.and_then(|(target, id)| state.buff(target, id as u32)) {
+                                state.error(error);
+                            }
+                        }
+                        if name == "S_ABNORMALITY_REFRESH" {
+                            return None;
+                        }
                         if !state
                             .abnormal_debug_flag
                             .load(std::sync::atomic::Ordering::Acquire)
@@ -163,6 +193,26 @@ pub(crate) fn install(
                         view.parsed(dispatch).and_then(|event| {
                             let event = Value::Object(toolbox_plugin::game_model::packet(event));
                             state.abnormal(dispatch, &event)
+                        })
+                    }
+                    "S_PLAYER_STAT_UPDATE" => {
+                        let known = f_edge.zip(view.flat()).and_then(|(edge, reader)| reader.read_f64(edge));
+                        match known {
+                            Some(edge) => Ok(state.stat_edge(Some(edge))),
+                            None => view.parsed(dispatch).map(|event| state.stat_edge(toolbox_plugin::game_model::packet(event)["edge"].as_f64())),
+                        }
+                    }
+                    "S_ACTION_END" => {
+                        if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat()) {
+                            if !state.is_me(reader.read_u64(f_gid).unwrap_or(0)) {
+                                return None;
+                            }
+                        }
+                        view.parsed(dispatch).map(|event| {
+                            if state.is_me(number(event, "gameId")) {
+                                let skill = toolbox_plugin::game_model::packet(event)["skill"]["id"].as_u64().unwrap_or(0);
+                                state.cast_ended(skill as u32, number(event, "id"), fake);
+                            }
                         })
                     }
                     "S_ACTION_STAGE" => {

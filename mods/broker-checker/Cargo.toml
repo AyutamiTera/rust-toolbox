@@ -1,0 +1,26 @@
+[package]
+name = "toolbox-mod-broker-checker"
+# Raise this to give people an update of this mod.
+version = "1.0.0"
+edition.workspace = true
+publish = false
+license.workspace = true
+description = "Reads the support options of every weapon and armor in a broker search and finds the ones you want."
+
+[features]
+# Without it there is only what the window and the settings page in the app use.
+default = ["mod"]
+mod = ["dep:chrono", "dep:regex"]
+
+[dependencies]
+anyhow.workspace = true
+chrono = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+toolbox-plugin.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+toolbox-core.workspace = true
+toolbox-native.workspace = true

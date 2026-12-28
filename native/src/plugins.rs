@@ -22,7 +22,7 @@ pub mod host;
 pub mod inspector;
 
 /// Mods that are downloaded instead of being part of the app.
-pub const IDS: [&str; 55] = [
+pub const IDS: [&str; 58] = [
     "aacoin",
     "achievement-tracker",
     "afker",
@@ -41,6 +41,7 @@ pub const IDS: [&str; 55] = [
     "backstabs-manager",
     "barsetrum.js",
     "battle-notify",
+    "broker-checker",
     "broker-watcher",
     "camera-control",
     "card-fusion",
@@ -56,6 +57,7 @@ pub const IDS: [&str; 55] = [
     "macro-maker",
     "ngsp_100",
     "ninja-skill-effects",
+    "no-more-auras",
     "no-more-delayed-buffs",
     "no-more-motes",
     "nomoreinventorylag-master",
@@ -67,6 +69,7 @@ pub const IDS: [&str; 55] = [
     "priest-colors",
     "resistance-tracker",
     "salt-remover",
+    "skill-direction-warrior",
     "sorc-arcane-pulse-charge",
     "sorc-fusion-counter",
     "tcc",

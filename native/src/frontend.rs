@@ -176,11 +176,12 @@ impl Default for Preferences {
 pub struct ModScreens {
     pub edges: Vec<Arc<crate::edge_ui::Screen>>,
     pub presets: Vec<Arc<crate::preset_switch::Screen>>,
+    pub brokers: Vec<Arc<crate::broker_checker::Screen>>,
 }
 impl ModScreens {
     /// The same screens as the last time, for every mod that is still running.
     pub fn of(bank: &crate::settings::Bank, root: &Path) -> Self {
-        use crate::{edge_ui, preset_switch};
+        use crate::{broker_checker, edge_ui, preset_switch};
         let running = |id| {
             let settings = bank.get(id).ok();
             bank.desks.of(id).into_iter().filter_map(move |desk| Some((desk, settings.clone()?)))
@@ -191,6 +192,9 @@ impl ModScreens {
                 .collect(),
             presets: running(preset_switch::ID)
                 .map(|(desk, settings)| desk.page(|| preset_switch::Screen::new(desk.clone(), settings)))
+                .collect(),
+            brokers: running(broker_checker::ID)
+                .map(|(desk, settings)| desk.page(|| broker_checker::Screen::new(desk.clone(), settings)))
                 .collect(),
         }
     }
@@ -1319,6 +1323,18 @@ impl Controller {
                 anyhow::anyhow!("{}", why.strip_prefix("Error: ").unwrap_or(&why).trim_end_matches('.').to_owned())
             })
         })
+    }
+    /// Turns one of Skill Direction Warrior's options, like "leap.wasd", on or off.
+    pub fn set_skill_direction(&mut self, option: &str, on: bool) -> Result<Value> {
+        use crate::skill_direction::{set_option, ID};
+        self.installed(ID, "Skill Direction Warrior")?;
+        self.mutate_settings(ID, &format!("[settings] Saved {ID}: {option}"), |raw| set_option(raw, option, on))
+    }
+    /// Opens Broker Checker's window in every running game. False if there is none.
+    pub fn open_broker_checker(&self) -> bool {
+        let screens = self.mod_screens().brokers;
+        screens.iter().for_each(|screen| screen.send(&crate::broker_checker::Order::Open));
+        !screens.is_empty()
     }
     /// Translate Chat AI in a game, if it runs in one, and where it keeps its translations.
     pub fn translate_ai_desk(&self) -> (Option<Arc<toolbox_plugin::desk::Desk>>, PathBuf) {

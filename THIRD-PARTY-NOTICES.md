@@ -81,6 +81,7 @@ review and removal on request):
 | `party-deaths-notifier` | SaltyMonkey | MIT (file included) |
 | `achievement-tracker` | Memenymous | Unspecified |
 | `priest-colors` | Litok | Unspecified |
+| `skill-direction-warrior`, `broker-checker`, `no-more-auras` | — | Unspecified |
 | `warrior-scythe-counter` | Dominic | Unspecified |
 | `warrior-edge-ui` | Snug | Unspecified |
 | `aacoin`, `sorc-arcane-pulse-charge` | dahlia | Unspecified |

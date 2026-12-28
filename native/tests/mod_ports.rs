@@ -5835,6 +5835,40 @@ fn each_emulator_measures_the_ping_by_itself() {
 }
 
 #[test]
+fn answers_that_could_belong_to_two_questions_are_not_measured() {
+    for emulator in [PING_REMOVER, NGSP] {
+        let Some(games) = EmulatorGames::new(emulator, None) else { return };
+        let mut game = games.open(&["command", "library", "tera-game-state", emulator]);
+        games.login(&mut game, 0);
+        measure(&games, &mut game, 80);
+        let ask = |game: &mut ModSession| {
+            game.connection().dispatch.write_message(true, "C_REQUEST_GAMESTAT_PING", Some(1), &Default::default()).unwrap();
+            assert_eq!(sent(game, "C_REQUEST_GAMESTAT_PING").len(), 1);
+        };
+        let pass = |ms| games.time.fetch_add(ms, Ordering::AcqRel);
+        let pong = |game: &mut ModSession| packet(game, "S_RESPONSE_GAMESTAT_PONG", 1, json!({}));
+        // Another mod asks twice. The first answer would look like a ping of 20.
+        ask(&mut game);
+        pass(80);
+        ask(&mut game);
+        pass(20);
+        pong(&mut game);
+        pass(60);
+        pong(&mut game);
+        assert_eq!(samples(&game).unwrap(), [80.], "{emulator}");
+        // It goes on with the next question.
+        measure(&games, &mut game, 90);
+        assert_eq!(samples(&game).unwrap(), [80., 90.], "{emulator}");
+        // An answer that comes after a loading screen isn't measured.
+        ask(&mut game);
+        packet(&mut game, "S_RETURN_TO_LOBBY", 1, json!({}));
+        pass(3000);
+        pong(&mut game);
+        assert_eq!(samples(&game).unwrap(), [80., 90.], "{emulator}");
+    }
+}
+
+#[test]
 fn turning_one_emulator_on_in_chat_turns_the_other_off_and_keeps_the_ping() {
     let Some(games) = EmulatorGames::new(PING_REMOVER, None) else { return };
     let mut game = games.open(&["command", "library", "tera-game-state", "ngsp_100", "ping-remover-legacy"]);

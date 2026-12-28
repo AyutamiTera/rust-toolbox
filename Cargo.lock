@@ -5918,6 +5918,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolbox-mod-broker-checker"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toolbox-core",
+ "toolbox-native",
+ "toolbox-plugin",
+]
+
+[[package]]
 name = "toolbox-mod-broker-watcher"
 version = "1.0.1"
 dependencies = [
@@ -6056,7 +6071,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-macro-maker"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6072,7 +6087,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-ngsp-100"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6098,6 +6113,19 @@ dependencies = [
  "tempfile",
  "toolbox-gpk",
  "toolbox-mod-priest-colors",
+ "toolbox-native",
+ "toolbox-plugin",
+]
+
+[[package]]
+name = "toolbox-mod-no-more-auras"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "indexmap",
+ "serde_json",
+ "tempfile",
+ "toolbox-core",
  "toolbox-native",
  "toolbox-plugin",
 ]
@@ -6156,7 +6184,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-ping-remover-legacy"
-version = "1.0.2"
+version = "1.0.5"
 dependencies = [
  "aes",
  "anyhow",
@@ -6238,6 +6266,20 @@ dependencies = [
  "anyhow",
  "serde_json",
  "toolbox-plugin",
+]
+
+[[package]]
+name = "toolbox-mod-skill-direction-warrior"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "tempfile",
+ "toolbox-core",
+ "toolbox-input",
+ "toolbox-native",
+ "toolbox-plugin",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6428,6 +6470,7 @@ dependencies = [
  "toolbox-mod-backstabs-manager",
  "toolbox-mod-barsetrum-js",
  "toolbox-mod-battle-notify",
+ "toolbox-mod-broker-checker",
  "toolbox-mod-broker-watcher",
  "toolbox-mod-camera-control",
  "toolbox-mod-card-fusion",
@@ -6443,6 +6486,7 @@ dependencies = [
  "toolbox-mod-macro-maker",
  "toolbox-mod-ngsp-100",
  "toolbox-mod-ninja-skill-effects",
+ "toolbox-mod-no-more-auras",
  "toolbox-mod-no-more-delayed-buffs",
  "toolbox-mod-no-more-motes",
  "toolbox-mod-nomoreinventorylag-master",
@@ -6454,6 +6498,7 @@ dependencies = [
  "toolbox-mod-priest-colors",
  "toolbox-mod-resistance-tracker",
  "toolbox-mod-salt-remover",
+ "toolbox-mod-skill-direction-warrior",
  "toolbox-mod-sorc-arcane-pulse-charge",
  "toolbox-mod-sorc-fusion-counter",
  "toolbox-mod-tcc",

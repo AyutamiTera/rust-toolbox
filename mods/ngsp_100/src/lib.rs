@@ -15,7 +15,14 @@ pub fn defaults() -> Value {
         "advancedProjectiles": true,
         "advancedNpcsAttacks": true,
         "notifications": false,
-        "serverTimeout": 150
+        "serverTimeout": 150,
+        "warriorChainGuard": false,
+        "warriorBladeRetry": true,
+        "warriorItemQueue": false,
+        "warriorItemCancel": false,
+        "warriorWaltzWait": 1100,
+        "warriorParryWait": 2200,
+        "warriorDiagnostics": false
     })
 }
 

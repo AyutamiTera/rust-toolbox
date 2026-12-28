@@ -14,6 +14,7 @@ pub mod frontend;
 pub mod game;
 pub mod game_model;
 pub mod import;
+pub mod instance;
 pub use toolbox_input as input;
 pub mod interface;
 pub mod library_state;
@@ -111,6 +112,7 @@ mod mods {
     pub use toolbox_mod_auto_ice_lances as auto_ice_lances;
     pub use toolbox_mod_auto_pot as auto_pot;
     pub use toolbox_mod_battle_notify as battle;
+    pub use toolbox_mod_broker_checker as broker_checker;
     pub use toolbox_mod_broker_watcher as broker_watcher;
     pub use toolbox_mod_camera_control as camera_control;
     pub use toolbox_mod_dynamic_day as dynamic_day;
@@ -126,6 +128,8 @@ mod mods {
     pub use toolbox_mod_preset_switch as preset_switch;
     pub use toolbox_mod_priest_colors as priest_colors;
     pub use toolbox_mod_resistance_tracker as resistance_tracker;
+    pub use toolbox_mod_skill_direction_warrior as skill_direction;
+    pub use toolbox_mod_no_more_auras as no_more_auras;
     pub use toolbox_mod_sorc_arcane_pulse_charge as sorc_arcane_pulse_charge;
     pub use toolbox_mod_sorc_fusion_counter as sorc_fusion_counter;
     pub use toolbox_mod_tcc as tcc;

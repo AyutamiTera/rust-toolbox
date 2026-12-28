@@ -202,6 +202,9 @@ fn details(info: &toolbox_core::ModInfo) -> crate::desktop::ModDetails {
         details.name = crate::achievements::NAME.into();
         details.settings = true;
     }
+    if info.name == crate::broker_checker::ID {
+        details.settings = true;
+    }
     details
 }
 
@@ -293,7 +296,10 @@ fn module(
         // The original writes launch.log next to its code at every game launch, and data/selected.gpk
         // (through a temporary file) when the colors in config.json change; both are rebuilt.
         let runtime_log = info.name == crate::ninja_skill_effects::ID
-            && (relative == "launch.log" || relative.starts_with("data/selected.gpk"));
+            && (relative == "launch.log" || relative.starts_with("data/selected.gpk"))
+            // Its recordings, and the pages of its old window.
+            || info.name == crate::broker_checker::ID
+                && (relative.starts_with("logs/") || relative.ends_with(".html") || relative.ends_with(".css"));
         let is_metadata = relative.starts_with(".git/")
             || runtime_log
             || relative == ".git"
@@ -457,11 +463,14 @@ fn module(
             write(&file, &serde_json::to_vec_pretty(&crate::achievements::settings_file())?)?;
         }
     }
+    if info.name == crate::broker_checker::ID {
+        write(&staging.join("modules").join(&info.name).join("config.json"), crate::broker_checker::SETTINGS.as_bytes())?;
+    }
     code_hashes.sort();
     settings_hashes.sort();
     let mut dependencies = info.dependencies.clone();
     if matches!(info.name.as_str(), "ping-remover-legacy" | "lotus-cycle" | "true-everful-nostrum" | "party-deaths-notifier"
-        | "warrior-scythe-counter" | "warrior-edge-ui" | "preset-switch")
+        | "warrior-scythe-counter" | "warrior-edge-ui" | "preset-switch" | "skill-direction-warrior" | "broker-checker" | "no-more-auras")
         && !dependencies.iter().any(|id| id == "tera-game-state")
     {
         dependencies.push("tera-game-state".into());

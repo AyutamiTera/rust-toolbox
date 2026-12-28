@@ -1056,6 +1056,16 @@ struct Cooldowns {
     fight: Fight,
     /// Remembered cooldowns that the game already shows, and when they end.
     shown: BTreeMap<u32, f64>,
+    /// When the server last put a skill, or a version of it, on cooldown.
+    started: BTreeMap<u32, f64>,
+}
+/// Whether the server already gave the cooldown of a skill used at `used`. Thunderbolt gets a shorter
+/// one right after it, which must not be mistaken for a reduction from before the cast.
+fn server_answered(host: &Host, state: &Mutex<Cooldowns>, skill: u32, used: f64) -> bool {
+    state.lock().unwrap().started.get(&(skill / 10000)).is_some_and(|time| *time > used)
+        || host.kernel.core.cooldown_snap(skill / 10000, true).is_some_and(|cd| {
+            cd.time > used && cd.source != super::state::CooldownSource::Decrease
+        })
 }
 pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
     let state = Arc::new(Mutex::new(Cooldowns::default()));
@@ -1070,7 +1080,11 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                 let cooldown = n(&event["cooldown"]);
                 if name == "S_START_COOLTIME_SKILL" && cooldown > 0. {
                     let now = host.now() as f64;
-                    let used = state.lock().unwrap().fight.used.remove(&skill);
+                    let used = {
+                        let mut state = state.lock().unwrap();
+                        state.started.insert(skill / 10000, now);
+                        state.fight.used.remove(&skill)
+                    };
                     if used.is_some_and(|used| now - used < 10_000.) {
                         let buffs = cooldown_buffs(host, skill, true);
                         let gear = host.kernel.effects.gear_key();
@@ -1269,15 +1283,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                     host.now() as f64 - host.action_stage_delay(skill) as f64;
                 let state = shared.clone();
                 let timer = host.timer(delay, move |host, dispatch| {
-                    if host
-                        .kernel
-                        .core
-                        .cooldown_snap(skill / 10000, true)
-                        .is_some_and(|cd| {
-                            cd.time > adjusted_action_time
-                                && cd.source != super::state::CooldownSource::Decrease
-                        })
-                    {
+                    if server_answered(host, &state, skill, adjusted_action_time) {
                         return Ok(());
                     }
                     let action = host.kernel.core.action_snap();
@@ -1335,14 +1341,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                 return Ok(None);
             }
             let timer = host.timer(delay, move |host, dispatch| {
-                if host
-                    .kernel
-                    .core
-                    .cooldown_snap(skill / 10000, true)
-                    .is_some_and(|cd| {
-                        cd.time > timestamp && cd.source != super::state::CooldownSource::Decrease
-                    })
-                {
+                if server_answered(host, &state, skill, timestamp) {
                     return Ok(());
                 }
                 let action = host.kernel.core.action_snap();
@@ -1503,6 +1502,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                         state.pending.clear();
                         state.fight = Fight::default();
                         state.shown.clear();
+                        state.started.clear();
                         (timer, gunner_timers, pending_timers)
                     };
                     host.cancel(timer);
