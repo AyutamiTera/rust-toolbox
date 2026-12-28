@@ -231,23 +231,43 @@ fn macro_import_converts_all_presets_and_retires_only_exact_generated_helpers() 
     doc["skills"]["1"]["onCast"] = json!([]);
     fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
     let mut rule = json!({"original":ui.macro_fields("Priest").unwrap()[action_field][0],"trigger":"onPress","action":"keyTap","key":"",
-        "stopOnNextCast":false,"delay":"600","skillSubId":"31","condition":"","abnormalityId":"","cooldown":"enableIfSkillCooldown","cooldownSkill":"42",
+        "stopOnNextCast":false,"delay":"600","skillSubId":"31","condition":"","abnormalityId":"","enableIfSkillCooldown":"42","disableIfSkillCooldown":"36",
         "cooldownCorrector":"5000","edge":"enableIfWarriorEdge","edgeValue":"9, 10","waitForAbnormality":"100801"});
     let same = ui.set_macro_field("Priest", action_field, rule.clone()).unwrap();
     let mut expected = selected;
     expected["skillSubId"] = json!([31]);
     assert_eq!(same[action_field][0]["action"], expected);
     rule["original"] = same[action_field][0].clone();
-    for (name, bad) in [("edgeValue", "ten"), ("cooldownSkill", "0"), ("cooldownCorrector", "-1"), ("waitForAbnormality", "beer")] {
+    for (name, bad) in [("edgeValue", "ten"), ("enableIfSkillCooldown", "0"), ("disableIfSkillCooldown", "x"), ("cooldownCorrector", "-1"), ("waitForAbnormality", "beer")] {
         let mut invalid = rule.clone();
         invalid[name] = json!(bad);
         assert!(ui.set_macro_field("Priest", action_field, invalid).is_err(), "{name}");
     }
-    for (name, value) in [("edge", "disableIfWarriorEdge"), ("edgeValue", "0"), ("cooldown", ""), ("cooldownCorrector", ""), ("waitForAbnormality", ""), ("key", "F2")] {
+    for (name, value) in [("edge", "disableIfWarriorEdge"), ("edgeValue", "0"), ("enableIfSkillCooldown", ""), ("disableIfSkillCooldown", ""), ("cooldownCorrector", ""), ("waitForAbnormality", ""), ("key", "F2")] {
         rule[name] = json!(value);
     }
     let changed = ui.set_macro_field("Priest", action_field, rule).unwrap();
     assert_eq!(changed[action_field][0]["action"], json!({"action":"keyTap","key":"F2","skillSubId":[31],"delay":600,"disableIfWarriorEdge":0}));
+    // A skill with two actions, the second with both cooldown conditions, made on the page only.
+    let blade_waltz = |key: &str, on_cooldown: &str, ready: &str| json!({"add":true,"trigger":"onCast","action":"keyRepeat","key":key,
+        "stopOnNextCast":true,"duration":"300","interval":"20","delay":"600","skillSubId":"20, 21, 22",
+        "condition":"enableIfAbnormality","abnormalityId":"100801","edge":"disableIfWarriorEdge","edgeValue":"10",
+        "enableIfSkillCooldown":on_cooldown,"disableIfSkillCooldown":ready});
+    let field = "macro.actions.40";
+    ui.set_macro_field("Warrior", "macro.bind.40", json!("space")).unwrap();
+    let before = ui.macro_fields("Warrior").unwrap()[field].as_array().unwrap().len();
+    ui.set_macro_field("Warrior", field, blade_waltz("F", "", "37")).unwrap();
+    let mut again = blade_waltz("3", "37", "36");
+    again["add"] = json!(false);
+    assert!(ui.set_macro_field("Warrior", field, again).is_err());
+    let rows = ui.set_macro_field("Warrior", field, blade_waltz("3", "37", "36")).unwrap()[field].clone();
+    assert_eq!(rows.as_array().unwrap().len(), before + 2);
+    let same = json!({"action":"keyRepeat","skillSubId":[20,21,22],"duration":300,"interval":20,"delay":600,"stopOnNextCast":true,
+        "enableIfAbnormality":100801,"disableIfWarriorEdge":10});
+    let (mut first, mut second) = (same.clone(), same);
+    (first["key"], first["disableIfSkillCooldown"]) = (json!("F"), json!(37));
+    (second["key"], second["enableIfSkillCooldown"], second["disableIfSkillCooldown"]) = (json!("3"), json!(37), json!(36));
+    assert_eq!((&rows[before]["action"], &rows[before + 1]["action"]), (&first, &second));
     let revision = toolbox_native::ports::revisions();
     for file in records
         .iter()

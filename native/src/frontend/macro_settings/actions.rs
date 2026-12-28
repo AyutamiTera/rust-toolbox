@@ -47,20 +47,13 @@ struct Choice {
     least: u32,
     wrong: &'static str,
 }
-const CHOICES: [Choice; 3] = [
+const CHOICES: [Choice; 2] = [
     Choice {
         mode: "condition",
         numbers: "abnormalityId",
         names: ["enableIfAbnormality", "disableIfAbnormality"],
         least: 1,
         wrong: "Enter a positive abnormality ID. Separate multiple IDs with commas.",
-    },
-    Choice {
-        mode: "cooldown",
-        numbers: "cooldownSkill",
-        names: ["enableIfSkillCooldown", "disableIfSkillCooldown"],
-        least: 1,
-        wrong: "Enter the number of the skill, like 42. Separate several with commas.",
     },
     Choice {
         mode: "edge",
@@ -78,6 +71,19 @@ fn numbers(value: &Value) -> Option<Vec<u32>> {
     }
 }
 
+/// The numbers in a field, separated by commas.
+fn typed(text: &str, least: u32, wrong: &'static str) -> Result<Vec<u32>> {
+    text.split(',').map(|id| id.trim().parse::<u32>().ok().filter(|n| *n >= least).context(wrong)).collect()
+}
+/// How the numbers are saved. A single one stays text if it was text.
+fn saved(ids: &[u32], before: &Value) -> Value {
+    match ids {
+        [id] if before.is_string() => json!(id.to_string()),
+        [id] => json!(id),
+        ids => json!(ids),
+    }
+}
+
 fn set_choice(action: &mut Value, edit: &Value, choice: &Choice) -> Result<()> {
     let Some(mode) = edit.get(choice.mode) else {
         return Ok(());
@@ -90,34 +96,35 @@ fn set_choice(action: &mut Value, edit: &Value, choice: &Choice) -> Result<()> {
     let ids = if name.is_empty() {
         None
     } else {
-        let ids = edit[choice.numbers]
-            .as_str()
-            .unwrap_or_default()
-            .split(',')
-            .map(|id| id.trim().parse::<u32>().ok().filter(|n| *n >= choice.least).context(choice.wrong))
-            .collect::<Result<Vec<_>>>()?;
-        Some(ids)
+        Some(typed(edit[choice.numbers].as_str().unwrap_or_default(), choice.least, choice.wrong)?)
     };
     // The page shows one of the two. An untouched one stays as it is, and so does the other.
     let shown = choice.names.into_iter().find(|name| !action[*name].is_null());
     if shown.unwrap_or("") == name && ids.as_ref().is_none_or(|ids| numbers(&action[name]).as_ref() == Some(ids)) {
         return Ok(());
     }
-    let ids = ids.map(|ids| {
-        if ids.len() == 1 && action[name].is_string() {
-            json!(ids[0].to_string())
-        } else if ids.len() == 1 {
-            json!(ids[0])
-        } else {
-            json!(ids)
-        }
-    });
+    let ids = ids.map(|ids| saved(&ids, &action[name]));
     let fields = action.as_object_mut().unwrap();
     for name in choice.names {
         fields.remove(name);
     }
     if let Some(ids) = ids {
         fields.insert(name.to_owned(), ids);
+    }
+    Ok(())
+}
+/// Skills that have to be on cooldown, or ready. An action can have both. Empty means neither.
+fn set_skills(action: &mut Value, edit: &Value, name: &str) -> Result<()> {
+    let Some(text) = edit.get(name).and_then(Value::as_str).map(str::trim) else {
+        return Ok(());
+    };
+    if text.is_empty() {
+        action.as_object_mut().unwrap().remove(name);
+        return Ok(());
+    }
+    let ids = typed(text, 1, "Enter the number of the skill, like 42. Separate several with commas.")?;
+    if numbers(&action[name]).as_ref() != Some(&ids) {
+        action[name] = saved(&ids, &action[name]);
     }
     Ok(())
 }
@@ -146,7 +153,7 @@ pub(super) fn edit(skill: &mut Value, edit: &Value) -> Result<()> {
     let original = &edit["original"];
     let selected = if original.is_null() {
         ensure!(
-            current == json!([]),
+            current == json!([]) || edit["add"] == true,
             "Macro changed. Reload before editing."
         );
         None
@@ -197,6 +204,9 @@ pub(super) fn edit(skill: &mut Value, edit: &Value) -> Result<()> {
         }
         for choice in &CHOICES {
             set_choice(&mut action, edit, choice)?;
+        }
+        for name in ["enableIfSkillCooldown", "disableIfSkillCooldown"] {
+            set_skills(&mut action, edit, name)?;
         }
         set_number(&mut action, edit, "waitForAbnormality", "Enter the ID of the buff to wait for, or leave it empty.")?;
         set_number(&mut action, edit, "cooldownCorrector", "Enter how many milliseconds the hit cuts off the cooldown, or leave it empty.")?;
