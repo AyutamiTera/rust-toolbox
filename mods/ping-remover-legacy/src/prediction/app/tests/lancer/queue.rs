@@ -347,3 +347,54 @@ fn last_hit_protection_can_be_switched_off() {
         assert!(off < on, "{from} -> {to} still waited: {off} against {on}");
     }
 }
+
+/// Wallop pressed during Spring Attack chains from it once its cooldown ends, with
+/// last hit protection on or off. It must not block Spring for another entry skill.
+#[test]
+fn wallop_almost_ready_chains_from_spring_without_another_entry() {
+    let mut wrong = Vec::new();
+    for on in [true, false] {
+        for bonus in [0, 45, 80] {
+            for press in [50, 300, 600] {
+                // When Wallop is ready, in ms of Spring at normal speed.
+                for ready in [0, 600, 700, 880] {
+                    let Some((mut r, g)) = lancer_with_bonus(bonus) else { return; };
+                    r.host.kernel.settings.mutate(|s| s["lancer_hit_protection"] = json!(on));
+                    start(&mut r, 131100);
+                    while current(&r) != Some(131130) {
+                        let now = r.host.now() - 1700000001000;
+                        assert!(now < 600, "Spring never came");
+                        r.advance(now + 1);
+                    }
+                    confirmed_on_time(&r);
+                    stage(&mut r, 131130, 74);
+                    let action = r.host.kernel.core.action_snap();
+                    let at = |ms: f64| (action.last_stage_time - 1700000001000. + ms / action.speed_real).ceil() as u64;
+                    let now = r.host.now() - 1700000001000;
+                    if ready > 0 {
+                        r.packet(
+                            "S_START_COOLTIME_SKILL",
+                            json!({"skill":251000,"cooldown":at(ready as f64) - now}),
+                            false,
+                        );
+                    }
+                    tick(&mut r, at(press as f64));
+                    outgoing(&mut r);
+                    start(&mut r, 251000);
+                    let mut seen = vec![131130];
+                    for t in at(press as f64) + 1..=at(1000.) + 700 {
+                        r.advance(t);
+                        if let Some(skill) = current(&r).filter(|skill| seen.last() != Some(skill)) {
+                            seen.push(skill);
+                        }
+                    }
+                    if seen != [131130, 251030] {
+                        wrong.push(format!("protection {on}, bonus {bonus}, press {press}, ready {ready}: {seen:?}"));
+                    }
+                    g.close(&mut r.dispatch).unwrap();
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
