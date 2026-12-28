@@ -344,7 +344,7 @@ fn dungeon_event_messages_trigger_9054_9056_and_9156() {
 fn cursed_antaroth_3108_40_percent_hp_fires_once() {
     let Some(mut fixture) = Fixture::new("Asura") else { return; };
     fixture.load("3108");
-    seed_boss(&mut fixture, 3108, 1000);
+    seed_boss(&mut fixture, 3108, 3000);
     fixture.engine.context.lock().unwrap().core.test_packets.clear();
 
     for cur_hp in [410u64, 400, 400] {
@@ -467,4 +467,81 @@ fn all_guides_with_qb_and_dm_rules_parse_messages_without_errors() {
     assert!(qb_rules >= 227 && qb_guides >= 58, "qb={qb_rules}/{qb_guides}");
     assert!(dm_rules >= 98 && dm_guides >= 30, "dm={dm_rules}/{dm_guides}");
     assert!(unique_guides >= 66, "unique={unique_guides}");
+}
+
+/// Fires these events after each other and returns what was on the screen after each.
+fn messages_after(fixture: &mut Fixture, now: &mut u64, events: &[(&str, u64)]) -> Vec<String> {
+    let boss = json!({"gameId": BOSS_ID, "loc": {"x": 100.0, "y": 200.0, "z": 30.0, "w": 0.0}, "dest": {"x": 100.0, "y": 200.0, "z": 30.0}});
+    fixture.advance(*now);
+    fixture.engine.context.lock().unwrap().core.test_packets.clear();
+    for &(key, wait) in events {
+        fixture
+            .engine
+            .run(&mut fixture.dispatch, |ctx, host| {
+                let boss = ctx.from_json(&boss);
+                assert!(!ctx.own(&ctx.rules.clone(), key).undefined(), "{key}");
+                ctx.trigger_key(host, key, boss)?;
+                Ok(V::Undefined)
+            })
+            .unwrap();
+        *now += wait;
+        fixture.advance(*now);
+    }
+    assert!(fixture.runtime.errors().is_empty(), "{:?}", fixture.runtime.errors());
+    let shown = fixture.engine.context.lock().unwrap();
+    let texts = shown.core.test_packets.iter().filter_map(|packet| {
+        let text = packet["data"]["message"].as_str().filter(|_| !packet["name"].as_str().unwrap().contains("SPAWN"))?;
+        Some(text.rsplit('>').next().unwrap().to_owned())
+    });
+    texts.collect()
+}
+
+#[test]
+fn forbidden_arena_3303_follows_the_fight() {
+    let Some(mut fixture) = Fixture::new("Asura") else { return; };
+    fixture.load("3303");
+    seed_boss(&mut fixture, 3303, 1000);
+    let mut now = 1000;
+    let mut after = |events: &[(&str, u64)]| messages_after(&mut fixture, &mut now, events);
+    // The back kick only comes when it wasn't a bait or back flip before.
+    let (flip, haymaker) = (("s-3303-1000-310-0", 500), ("s-3303-1000-116-0", 5000));
+    assert_eq!(after(&[haymaker]), ["Haymaker | Back Kick"]);
+    assert_eq!(after(&[flip, haymaker]), ["Back Flip | Haymaker", "Haymaker"]);
+    assert_eq!(after(&[haymaker]), ["Haymaker | Back Kick"]);
+    // The next target attacks are announced once, 65 seconds later.
+    let target = ("qb-3303-1000-33031007", 1000);
+    let shown = after(&[target, target, ("nd-3303-1000", 0)]);
+    assert!(!shown.iter().any(|text| text.contains("soon")), "{shown:?}");
+    assert_eq!(after(&[("s-3303-1000-155-0", 100)]), ["Dodge"]);
+}
+
+#[test]
+fn antaroth_3108_warns_about_two_quick_slashes() {
+    let Some(mut fixture) = Fixture::new("Asura") else { return; };
+    fixture.load("3108");
+    seed_boss(&mut fixture, 3108, 3000);
+    let mut now = 1000;
+    let slash = "s-3108-3000-104-0";
+    assert!(messages_after(&mut fixture, &mut now, &[(slash, 1000), (slash, 3000)]).is_empty());
+    assert_eq!(messages_after(&mut fixture, &mut now, &[(slash, 2000), (slash, 0)]), ["Back Stun"]);
+}
+
+#[test]
+fn rk9_3137_does_the_same_as_3107() {
+    let run = |zone: &str| {
+        let mut fixture = Fixture::new("Asura")?;
+        fixture.load(zone);
+        seed_boss(&mut fixture, zone.parse().unwrap(), 3000);
+        let mut now = 1000;
+        let keys = ["h-ID-3000-70", "dm-0-0-ID1418", "dm-0-0-ID5430", "qb-ID-3000-ID03", "s-ID-3000-2114-0", "laser-helper"].map(|key| key.replace("ID", zone));
+        let mut shown = messages_after(&mut fixture, &mut now, &keys.each_ref().map(|key| (key.as_str(), 8000)));
+        fixture.engine.context.lock().unwrap().core.test_packets.clear();
+        fixture.fire_packet("S_DUNGEON_EVENT_GAGE", json!({"name": "ScanProgress", "value": 85}));
+        shown.extend(dungeon_messages(&fixture));
+        assert!(fixture.runtime.errors().is_empty(), "{:?}", fixture.runtime.errors());
+        Some(shown)
+    };
+    let (Some(old), Some(new)) = (run("3107"), run("3137")) else { return; };
+    assert_eq!(old, new);
+    assert!(new.iter().any(|text| text == "Next: ? + Out, Code: 0") && new.iter().any(|text| text.contains("Drain Soon")), "{new:?}");
 }
