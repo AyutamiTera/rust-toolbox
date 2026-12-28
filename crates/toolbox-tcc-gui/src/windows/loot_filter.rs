@@ -3,7 +3,7 @@ use super::loot;
 use crate::{assets, dialog::*, hub, text_field::{TextEvent, TextField}, theme::{self, Color}, ui::*};
 use gpui::{prelude::*, *};
 use std::{rc::Rc, time::Duration};
-use toolbox_tcc::{db::Item, enums::RareGrade, settings::LootWindow, Tcc, WindowId};
+use toolbox_tcc::{db::{Item, ItemRef}, enums::RareGrade, settings::LootWindow, Tcc, WindowId};
 
 const WIDTH: f32 = 560.;
 const LIST: f32 = 400.;
@@ -68,7 +68,7 @@ impl Dialog for View {
 /// The items that match the text, rare ones first.
 fn find(t: &Tcc, text: &str, listed: bool) -> Vec<u32> {
     let (text, s) = (text.trim().to_lowercase(), &t.settings.loot_distribution_window_settings);
-    let mut found: Vec<&Item> = t.db.items.values().filter(|item| !item.name.is_empty())
+    let mut found: Vec<ItemRef<'_>> = t.db.items.values().filter(|item| !item.name.is_empty())
         .filter(|item| !listed || s.auto_roll_items.contains(&item.id) || s.auto_pass_items.contains(&item.id))
         .filter(|item| text.is_empty() || item.name.to_lowercase().contains(&text) || item.id.to_string().contains(&text)).collect();
     found.sort_unstable_by_key(|item| (-item.grade.id(), item.id));
@@ -107,7 +107,7 @@ fn except(id: &'static str, name: &'static str, about: &'static str, on: bool, f
         .child(div().flex_1().min_w_0().child(div().text_color(FAINT).child(name)).child(div().text_size(u(10.)).line_height(u(13.))
             .text_color(theme::WHITE.a(0.33)).child(about)))
 }
-fn row(item: &Item, at: usize, s: &LootWindow) -> AnyElement {
+fn row(item: ItemRef<'_>, at: usize, s: &LootWindow) -> AnyElement {
     let (id, color) = (item.id, theme::grade(item.grade));
     let edge = if item.grade == RareGrade::Common { theme::REVAMP_BORDER } else { color };
     let choice = |key: &'static str, name: &'static str, roll: bool, list: &[u32], except: bool, color: Color|
@@ -115,9 +115,9 @@ fn row(item: &Item, at: usize, s: &LootWindow) -> AnyElement {
             .on_click(act(move |t| t.edit_settings(|s| change(&mut s.loot_distribution_window_settings, id, roll))));
     div().h(u(ROW)).w_full().px(u(4.)).pt(u(2.)).child(div().row().h(u(ROW - 2.)).pl(u(4.)).pr(u(10.)).gap(u(6.)).rounded(u(6.))
         .when(at % 2 == 1, |s| s.bg(theme::WHITE.a(0.03)))
-        .child(div().flex_none().size(u(28.)).rounded(u(3.)).border_1().border_color(edge).children(assets::icon_file(&item.icon).map(|file| img(file)
+        .child(div().flex_none().size(u(28.)).rounded(u(3.)).border_1().border_color(edge).children(assets::icon_file(item.icon).map(|file| img(file)
             .size_full().rounded(u(2.)))))
-        .child(div().flex_1().min_w_0().child(div().line_height(u(15.)).truncate().text_color(color).child(item.name.clone()))
+        .child(div().flex_1().min_w_0().child(div().line_height(u(15.)).truncate().text_color(color).child(item.name.to_owned()))
             .child(div().text_size(u(8.)).line_height(u(10.)).text_color(theme::WHITE.a(0.27)).child(id.to_string())))
         .child(choice("roll", "Roll", true, &s.auto_roll_items, s.auto_roll_items_blacklist_mode, theme::TCC_GREEN_GRADIENT0))
         .child(choice("pass", "Pass", false, &s.auto_pass_items, s.auto_pass_items_blacklist_mode, theme::TCC_YELLOW_GRADIENT1))).into_any_element()

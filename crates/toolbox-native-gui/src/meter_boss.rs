@@ -63,6 +63,11 @@ fn about_buff(view: &View, boss: u64, buff: u32) -> String {
 struct Handle(gpui::WindowHandle<BossWindow>);
 impl gpui::Global for Handle {}
 impl BossWindow {
+    pub fn close(cx: &mut gpui::App) {
+        if let Some(handle) = cx.try_global::<Handle>().map(|value| value.0) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     pub fn open(
         controller: Arc<Mutex<Controller>>,
         id: u64,
@@ -181,17 +186,10 @@ impl BossWindow {
                                             view.view = snapshot;
                                         }
                                     }
-                                    BossPollResult::Closed(prefs) => {
+                                    BossPollResult::Closed(_prefs) => {
                                         view.last_poll_key = None;
-                                        if let Some((p, pseq)) = prefs {
-                                            view.last_prefs_seq = pseq;
-                                            if !Arc::ptr_eq(&view.preferences, &p)
-                                                && *view.preferences != *p
-                                            {
-                                                view.preferences = p;
-                                                changed = true;
-                                            }
-                                        }
+                                        window.remove_window();
+                                        return;
                                     }
                                 }
                                 if dirty {
@@ -497,13 +495,17 @@ impl Render for BossWindow {
                     ),
             );
         }
-        body.on_mouse_down(MouseButton::Left, |_, window, _| {
-            let _ = crate::meter_window::start_drag(window);
-        })
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(|view, _, window, cx| view.hide(window, cx)),
-        )
+        gpui::image_cache(gpui::retain_all("boss-images"))
+            .size_full()
+            .child(
+                body.on_mouse_down(MouseButton::Left, |_, window, _| {
+                    let _ = crate::meter_window::start_drag(window);
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|view, _, window, cx| view.hide(window, cx)),
+                ),
+            )
     }
 }
 impl BossWindow {

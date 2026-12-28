@@ -21,7 +21,17 @@ pub struct History {
     geometry_dirty: bool,
     _bounds: gpui::Subscription,
 }
+#[derive(Default)]
+struct OpenHistories(Vec<gpui::WindowHandle<History>>);
+impl gpui::Global for OpenHistories {}
+
 impl History {
+    pub fn close(cx: &mut gpui::App) {
+        let handles = std::mem::take(&mut cx.default_global::<OpenHistories>().0);
+        for handle in handles {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     pub fn open(controller: Arc<Mutex<Controller>>, cx: &mut gpui::App) -> anyhow::Result<()> {
         let (history_path, preferences, id) = {
             let c = controller.lock().unwrap();
@@ -46,7 +56,7 @@ impl History {
         {
             bounds.origin = saved_origin;
         }
-        cx.open_window(
+        let handle = cx.open_window(
             WindowOptions {
                 display_id: crate::meter_window::display_for(bounds, cx),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -148,6 +158,7 @@ impl History {
                 })
             },
         )?;
+        cx.default_global::<OpenHistories>().0.push(handle);
         Ok(())
     }
 }

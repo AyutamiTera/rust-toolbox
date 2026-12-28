@@ -21,7 +21,7 @@ pub struct Warrior {
 }
 impl Warrior {
     pub fn new(t: &Tcc) -> Self {
-        let swift = t.db.abnormality(SWIFT[0]).map(|ab| Skill::from_abnormality(ab, Class::None)).unwrap_or_default();
+        let swift = t.db.abnormality(SWIFT[0]).as_deref().map(|ab| Skill::from_abnormality(ab, Class::None)).unwrap_or_default();
         Self {
             deadly_gamble: SkillWithEffect::new(skill(t, 200200, Class::Warrior), true),
             adrenaline_rush: SkillWithEffect::new(skill(t, 170250, Class::Lancer), false),
@@ -45,7 +45,7 @@ impl Warrior {
             DEADLY_GAMBLE => self.deadly_gamble.effect.refresh(ms, CooldownMode::Normal, now),
             TRAVERSE_CUT => self.traverse_cut.run(effect.stacks, effect.duration, now),
             BLADE_WALTZ if new => {
-                let waltz = t.db.skill_by_icon("icon_skills.doublesworddance_tex", Class::Warrior).cloned();
+                let waltz = t.db.skill_by_icon("icon_skills.doublesworddance_tex", Class::Warrior).map(|s| s.to_skill());
                 if let Some(waltz) = waltz { crate::cooldowns::start_precooldown(t, &waltz, effect.duration); }
                 return;
             }

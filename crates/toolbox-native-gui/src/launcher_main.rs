@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use toolbox_native::{
+    instance,
     transfer::{follow, Transfer},
     updates,
 };
@@ -26,6 +27,37 @@ fn show_error(message: &str) {
     let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
     let title: Vec<u16> = "Rust Toolbox".encode_utf16().chain(Some(0)).collect();
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+}
+
+/// The update is still there. Whether to try again, now that the player closed what was open.
+fn ask_retry(version: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL, MB_SETFOREGROUND};
+    let text = format!(
+        "Version {version} can't be installed yet, because some of Toolbox's files are still in use.\n\nClose TERA. If there is another Toolbox icon next to the clock, right-click it and quit it too. Then press Retry.\n\nCancel opens the version you have now."
+    );
+    let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = "Rust Toolbox".encode_utf16().chain(Some(0)).collect();
+    let style = MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), style) == IDRETRY }
+}
+
+/// Installs the update the player asked for. A file may stay in use for a moment after the app closed.
+fn install_now(root: &Path) -> bool {
+    loop {
+        for _ in 0..20 {
+            if let Some(result) = updates::apply_staged(root, VERSION) {
+                return result.installed;
+            }
+            // Something else is wrong, or there is nothing to install.
+            if updates::has_pending_install(root) || updates::staged_version(root).is_none() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if !ask_retry(&updates::staged_version(root).unwrap_or_default()) {
+            return false;
+        }
+    }
 }
 
 fn complete(root: &Path) -> bool {
@@ -81,7 +113,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return run_update_helper(&root, &args);
     }
     // The app's "Restart now" starts this with --after <its process id>.
-    if args.first().and_then(|arg| arg.to_str()) == Some("--after") {
+    let asked = args.first().and_then(|arg| arg.to_str()) == Some("--after");
+    if asked {
         let pid: u32 = args
             .get(1)
             .and_then(|pid| pid.to_str()?.parse().ok())
@@ -90,6 +123,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !wait_for_exit(pid, Duration::from_secs(60)) {
             return Ok(()); // It didn't close; never run two copies.
         }
+    }
+    // It may be hidden in the tray. A second one would only keep the update from being installed.
+    if instance::show_running(&root) {
+        return Ok(());
     }
     // Only one launcher handles updates at a time; a second just starts the app.
     let lock = updates::lock_launcher(&root);
@@ -100,7 +137,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             show_error(&format!("{error:#}"));
         }
         updates::tidy(&root);
-        installed = updates::apply_staged(&root, VERSION).is_some_and(|result| result.installed);
+        installed = if asked {
+            install_now(&root)
+        } else {
+            updates::apply_staged(&root, VERSION).is_some_and(|result| result.installed)
+        };
     }
     if !complete(&root) {
         if installed {

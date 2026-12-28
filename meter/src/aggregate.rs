@@ -4,7 +4,8 @@ use crate::{
     TICKS_PER_SECOND,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use toolbox_core::FastHashMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Selection {
@@ -226,7 +227,7 @@ pub fn summarize_with_order(
     // stack array rather than touching every player's statistics per hit.
     const SMALL_PARTY: usize = 32;
     let mut keys = [0u64; SMALL_PARTY];
-    let mut slots: HashMap<PlayerKey, usize> = HashMap::new();
+    let mut slots: FastHashMap<PlayerKey, usize> = FastHashMap::default();
     // Time-based ranges have already been clipped when input is monotonic.
     let filter = match (monotonic, selection) {
         (true, Selection::Window { .. } | Selection::TimedTarget(_)) => Selection::All,
@@ -347,7 +348,7 @@ mod parity_tests {
 
     fn reference_summarize(hits: &[Hit], entities: &Entities, selection: Selection) -> Summary {
         let range = bounds(hits, selection);
-        let mut by_key: HashMap<PlayerKey, PlayerSummary> = HashMap::new();
+        let mut by_key: FastHashMap<PlayerKey, PlayerSummary> = FastHashMap::default();
         for hit in hits.iter().filter(|hit| selected(hit, selection, range)) {
             for (key, id, received) in [
                 (hit.source_player(), hit.source, false),

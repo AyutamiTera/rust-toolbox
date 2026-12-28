@@ -7,12 +7,13 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
 };
+use toolbox_core::FastHashMap as HashMap;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PrNpcInfo {
@@ -185,7 +186,7 @@ impl Records {
             }
         }
         if let Some(npcs) = &*self.npcs.lock().unwrap() {
-            let mut by_zone: HashMap<u32, serde_json::Map<String, Value>> = HashMap::new();
+            let mut by_zone: HashMap<u32, serde_json::Map<String, Value>> = HashMap::default();
             for ((zone, npc_id), info) in npcs.iter() {
                 by_zone
                     .entry(zone)
@@ -1052,7 +1053,7 @@ impl GunnerDataLoader {
             pending_many: Some(batch),
             item_tickets: VecDeque::new(),
             item_rows: Vec::new(),
-            passivity_links: HashMap::new(),
+            passivity_links: HashMap::default(),
         })
     }
 
@@ -1088,7 +1089,7 @@ impl GunnerDataLoader {
                     };
                     self.pending_many = None;
                     let nodes = result?;
-                    let mut map = HashMap::with_capacity(nodes.len());
+                    let mut map = HashMap::with_capacity_and_hasher(nodes.len(), Default::default());
                     for mut node in nodes {
                         let mut attrs = node
                             .get_mut("attributes")
@@ -1199,7 +1200,7 @@ impl GunnerDataLoader {
                     };
                     self.pending_many = None;
                     let items = result?;
-                    let mut crystals = HashMap::new();
+                    let mut crystals = HashMap::default();
                     for item in items {
                         let attrs = &item["attributes"];
                         let Some(item_id) = attrs["id"]
@@ -1236,7 +1237,7 @@ impl GunnerDataLoader {
                 }
                 GunnerPhase::Items => {
                     let Some(ticket) = self.pending_one.as_ref() else {
-                        let mut item_map = HashMap::new();
+                        let mut item_map = HashMap::default();
                         for item in std::mem::take(&mut self.item_rows) {
                             let attrs = &item["attributes"];
                             let Some(item_id) = attrs["id"]

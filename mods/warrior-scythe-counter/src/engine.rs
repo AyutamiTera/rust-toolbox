@@ -111,28 +111,51 @@ pub fn install(
     let first = HookOptions { order: f64::NEG_INFINITY, ..Default::default() };
 
     let (this, me, handle) = (counter.clone(), model.me.clone(), runtime.clone());
-    runtime.hook_parsed_readonly(owner, dispatch, "S_ABNORMALITY_BEGIN", 4, first, move |_, event, _, _| {
-        if this.settings.enabled("enabled")
-            && matches!(event.get("id"), Some(FieldValue::UInt32(DEADLY_GAMBLE)))
-            && me.is(id(event, "target"))
-        {
-            if let Err(error) = this.start(&handle, id(event, "duration") as i64) {
-                handle.record_error(format!("Warrior Scythe Counter: {error:#}"));
+    runtime.hook_lazy_readonly(owner, dispatch, "S_ABNORMALITY_BEGIN", 4, first, move |dispatch, view, _, _| {
+        if !this.settings.enabled("enabled") {
+            return None;
+        }
+        if let Some(h) = view.flat_header() {
+            if h.u32("id") != Some(DEADLY_GAMBLE) || !h.u64("target").is_some_and(|t| me.is(t)) {
+                return None;
+            }
+            if let Some(dur) = h.u64("duration") {
+                if let Err(error) = this.start(&handle, dur as i64) {
+                    handle.record_error(format!("Warrior Scythe Counter: {error:#}"));
+                }
+                return None;
+            }
+        }
+        if let Ok(event) = view.parsed(dispatch) {
+            if matches!(event.get("id"), Some(FieldValue::UInt32(DEADLY_GAMBLE)))
+                && me.is(id(event, "target"))
+            {
+                if let Err(error) = this.start(&handle, id(event, "duration") as i64) {
+                    handle.record_error(format!("Warrior Scythe Counter: {error:#}"));
+                }
             }
         }
         None
     })?;
 
     let (this, me) = (counter.clone(), model.me.clone());
-    let game_id = dispatch
+    let layout = dispatch
         .flat_layout("S_ACTION_STAGE", Some(9))
         .ok()
-        .flatten()
-        .and_then(|layout| layout.field("gameId"));
+        .flatten();
+    let game_id = layout.as_ref().and_then(|l| l.field("gameId"));
+    let skill_f = layout.as_ref().and_then(|l| l.field("skill"));
     runtime.hook_lazy_readonly(owner, dispatch, "S_ACTION_STAGE", 9, first, move |dispatch, view, _, _| {
         // Most of these are other players and monsters.
-        if let (Some(field), Some(reader)) = (game_id, view.flat()) {
+        if let (Some(field), Some(reader)) = (game_id, view.flat_header()) {
             if !me.is(reader.read_u64(field).unwrap_or(0)) {
+                return None;
+            }
+            if !this.settings.enabled("enabled") {
+                return None;
+            }
+            if let Some(skill) = skill_f.and_then(|f| reader.read_skill(f)) {
+                this.hit(skill.id);
                 return None;
             }
         }

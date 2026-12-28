@@ -6,7 +6,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    CowHookOutcome, Dispatch, FieldValue, HookOptions,
 };
 
 const ID: &str = "justspamf";
@@ -31,39 +31,45 @@ fn install(
     }
     let version = dispatch.latest_version("S_DIALOG")?;
     let gate = settings.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_cow(
         owner,
         dispatch,
         "S_DIALOG",
         version,
         HookOptions::default(),
-        move |_, event, _, _| {
+        move |dispatch, view, _, _| {
             if !gate.enabled("enabled") {
-                return ParsedHookOutcome::Pass;
+                return CowHookOutcome::Pass;
             }
-            let Some(FieldValue::Array(buttons)) = event.get_mut("buttons") else {
-                return ParsedHookOutcome::Pass;
+            let Ok(event) = view.parsed(dispatch) else {
+                return CowHookOutcome::Pass;
+            };
+            let Some(FieldValue::Array(buttons)) = event.get("buttons") else {
+                return CowHookOutcome::Pass;
             };
             if buttons.is_empty() {
-                return ParsedHookOutcome::Pass;
+                return CowHookOutcome::Pass;
             }
-            for button in buttons {
-                if let FieldValue::Object(button) = button {
-                    let kind = button
-                        .get("type")
-                        .map(toolbox_plugin::game_model::value)
-                        .and_then(|value| value.as_i64());
-                    if kind.is_some_and(|kind| {
-                        [1, 2, 3, 4, 5, 51, 53, 54, 55, 56, 63].contains(&kind)
-                    }) {
-                        let value = number_like(button.get("type"), 43);
-                        button.insert("type".into(), value);
+            let mut owned = event.clone();
+            if let Some(FieldValue::Array(buttons)) = owned.get_mut("buttons") {
+                for button in buttons {
+                    if let FieldValue::Object(button) = button {
+                        let kind = button
+                            .get("type")
+                            .map(toolbox_plugin::game_model::value)
+                            .and_then(|value| value.as_i64());
+                        if kind.is_some_and(|kind| {
+                            [1, 2, 3, 4, 5, 51, 53, 54, 55, 56, 63].contains(&kind)
+                        }) {
+                            let value = number_like(button.get("type"), 43);
+                            button.insert("type".into(), value);
+                        }
                     }
                 }
             }
-            let value = number_like(event.get("type"), 1);
-            event.insert("type".into(), value);
-            ParsedHookOutcome::Modified
+            let value = number_like(owned.get("type"), 1);
+            owned.insert("type".into(), value);
+            CowHookOutcome::Modified(owned)
         },
     )?;
     runtime.register_command(owner, &["jsf"], move |_, dispatch, args| {

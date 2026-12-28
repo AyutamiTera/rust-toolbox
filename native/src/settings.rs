@@ -234,13 +234,30 @@ impl Bank {
 }
 
 pub use toolbox_plugin::settings::truthy;
-struct SettingsInner {
-    document: Value,
-    data_shared: Arc<Value>,
+enum SettingsDoc {
+    Plain(Arc<Value>),
+    Envelope {
+        document: Value,
+        data_shared: Arc<Value>,
+    },
+}
+impl SettingsDoc {
+    fn data(&self) -> &Arc<Value> {
+        match self {
+            Self::Plain(data) => data,
+            Self::Envelope { data_shared, .. } => data_shared,
+        }
+    }
+    fn document(&self) -> &Value {
+        match self {
+            Self::Plain(data) => data,
+            Self::Envelope { document, .. } => document,
+        }
+    }
 }
 pub struct Settings {
     path: PathBuf,
-    inner: Mutex<SettingsInner>,
+    inner: Mutex<SettingsDoc>,
     envelope: bool,
     revision: AtomicU64,
     /// One save at a time, without holding up the mods that read `inner`.
@@ -316,7 +333,10 @@ impl Settings {
                 (Some(crate::preset_switch::options::VERSION), crate::preset_switch::options::defaults())
             }
             crate::emulator_swapper::ID => (None, crate::emulator_swapper::defaults()),
+            crate::skill_direction::ID => (Some(crate::skill_direction::VERSION), crate::skill_direction::defaults()),
+            crate::no_more_auras::ID => (Some(crate::no_more_auras::VERSION), crate::no_more_auras::defaults()),
             crate::tcc::ID => (None, serde_json::from_str(crate::tcc::SETTINGS)?),
+            crate::broker_checker::ID => (None, crate::broker_checker::defaults()),
             "broker-watcher" => (None, crate::broker_watcher::defaults()),
             _ => anyhow::bail!("No native settings schema for {id}"),
         };
@@ -393,6 +413,8 @@ impl Settings {
                                         saved["data"].take(),
                                     );
                                 }
+                                // Read by its own rules below.
+                                crate::skill_direction::ID | crate::no_more_auras::ID => {}
                                 crate::camera_control::ID => {
                                     saved["data"] = crate::camera_control::migrate(previous, saved["data"].take())?;
                                 }
@@ -536,18 +558,25 @@ impl Settings {
         if let Some(version) = version {
             document["version"] = json!(version);
         }
+        if id == crate::no_more_auras::ID {
+            document["data"] = crate::no_more_auras::migrate(document["data"].take());
+        }
+        if id == crate::skill_direction::ID {
+            document["data"] = crate::skill_direction::migrate(&document["data"]);
+        }
         let envelope = version.is_some();
-        let data_shared = Arc::new(if envelope {
-            document["data"].clone()
-        } else {
-            document.clone()
-        });
-        let value = Arc::new(Self {
-            path: path.to_owned(),
-            inner: Mutex::new(SettingsInner {
+        let inner = if envelope {
+            let data_shared = Arc::new(document["data"].clone());
+            SettingsDoc::Envelope {
                 document,
                 data_shared,
-            }),
+            }
+        } else {
+            SettingsDoc::Plain(Arc::new(document))
+        };
+        let value = Arc::new(Self {
+            path: path.to_owned(),
+            inner: Mutex::new(inner),
             envelope,
             revision: AtomicU64::new(1),
             saving: Mutex::new(()),
@@ -557,7 +586,7 @@ impl Settings {
         Ok(value)
     }
     pub fn data_shared(&self) -> Arc<Value> {
-        Arc::clone(&self.inner.lock().unwrap().data_shared)
+        Arc::clone(self.inner.lock().unwrap().data())
     }
     pub fn data(&self) -> Value {
         (*self.data_shared()).clone()
@@ -567,16 +596,23 @@ impl Settings {
     }
     pub fn enabled(&self, key: &str) -> bool {
         let inner = self.inner.lock().unwrap();
-        truthy(&inner.data_shared[key])
+        truthy(&inner.data()[key])
     }
     pub fn change(&self, key: &str, value: Value, save: bool) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
-        if self.envelope {
-            inner.document["data"][key] = value;
-            inner.data_shared = Arc::new(inner.document["data"].clone());
-        } else {
-            inner.document[key] = value;
-            inner.data_shared = Arc::new(inner.document.clone());
+        match &mut *inner {
+            SettingsDoc::Envelope {
+                document,
+                data_shared,
+            } => {
+                document["data"][key] = value;
+                *data_shared = Arc::new(document["data"].clone());
+            }
+            SettingsDoc::Plain(shared) => {
+                let mut next = (**shared).clone();
+                next[key] = value;
+                *shared = Arc::new(next);
+            }
         }
         self.revision.fetch_add(1, Ordering::Release);
         drop(inner);
@@ -596,18 +632,22 @@ impl Settings {
         callback: impl FnOnce(&mut Value) -> Result<()>,
     ) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
-        let mut next = inner.document.clone();
-        callback(if self.envelope {
-            &mut next["data"]
-        } else {
-            &mut next
-        })?;
-        inner.data_shared = Arc::new(if self.envelope {
-            next["data"].clone()
-        } else {
-            next.clone()
-        });
-        inner.document = next;
+        match &mut *inner {
+            SettingsDoc::Envelope {
+                document,
+                data_shared,
+            } => {
+                let mut next = document.clone();
+                callback(&mut next["data"])?;
+                *data_shared = Arc::new(next["data"].clone());
+                *document = next;
+            }
+            SettingsDoc::Plain(shared) => {
+                let mut next = (**shared).clone();
+                callback(&mut next)?;
+                *shared = Arc::new(next);
+            }
+        }
         self.revision.fetch_add(1, Ordering::Release);
         drop(inner);
         if save {
@@ -623,22 +663,24 @@ impl Settings {
         let document: Value = serde_json::from_str(stripped)
             .with_context(|| format!("Parsing {}", self.path.display()))?;
         ensure!(document.is_object(), "Invalid native configuration");
-        let data = if self.envelope {
+        if self.envelope {
             ensure!(document["data"].is_object(), "Invalid native settings data");
-            &document["data"]
+            validate(&document["data"])?;
+            let data_shared = Arc::new(document["data"].clone());
+            *self.inner.lock().unwrap() = SettingsDoc::Envelope {
+                document,
+                data_shared,
+            };
         } else {
-            &document
-        };
-        validate(data)?;
-        let mut inner = self.inner.lock().unwrap();
-        inner.data_shared = Arc::new(data.clone());
-        inner.document = document;
+            validate(&document)?;
+            *self.inner.lock().unwrap() = SettingsDoc::Plain(Arc::new(document));
+        }
         self.revision.fetch_add(1, Ordering::Release);
         Ok(())
     }
     pub fn save(&self) -> Result<()> {
         let _saving = self.saving.lock().unwrap();
-        let bytes = serde_json::to_vec_pretty(&self.inner.lock().unwrap().document)?;
+        let bytes = serde_json::to_vec_pretty(self.inner.lock().unwrap().document())?;
         let parent = self.path.parent().context("Missing settings parent")?;
         fs::create_dir_all(parent)?;
         let mut staged = tempfile::NamedTempFile::new_in(parent)?;
@@ -705,6 +747,6 @@ mod tests {
 impl crate::memory_profile::Source for Settings {
     fn memory_stats(&self) -> Value {
         json!({"kind":"module_settings","module":self.path.parent().and_then(Path::file_name).and_then(|name|name.to_str()),
-            "estimated_heap":crate::memory_profile::json_heap(&self.inner.lock().unwrap().document).json(),"scope":"settings only; opaque runtime closures are not counted"})
+            "estimated_heap":crate::memory_profile::json_heap(self.inner.lock().unwrap().document()).json(),"scope":"settings only; opaque runtime closures are not counted"})
     }
 }

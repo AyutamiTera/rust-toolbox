@@ -50,7 +50,7 @@ fn install(
         },
         move |dispatch, view, _, _| {
             if let (Some((f_target, f_stacks)), Some(reader)) =
-                (refresh_fields, view.flat())
+                (refresh_fields, view.flat_header())
             {
                 let stacks = reader
                     .read_i64(f_stacks)

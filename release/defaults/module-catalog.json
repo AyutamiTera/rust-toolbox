@@ -359,6 +359,24 @@
                               "version":  "11/28/2026",
                               "settings":  true
                           },
+    "skill-direction-warrior":  {
+                                "name":  "Skill Direction Warrior",
+                                "author":  "",
+                                "version":  "2.0.1",
+                                "settings":  true
+                               },
+    "broker-checker":  {
+                       "name":  "Broker Checker",
+                       "author":  "",
+                       "version":  "0.4.0",
+                       "settings":  true
+                      },
+    "no-more-auras":  {
+                      "name":  "No More Auras",
+                      "author":  "",
+                      "version":  "3.5.0",
+                      "settings":  true
+                     },
     "yarm":  {
                  "name":  "Yet Another Relog Mod",
                  "author":  "Hail",

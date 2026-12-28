@@ -56,6 +56,11 @@ pub struct Editor {
     list: gpui::ScrollHandle,
 }
 impl Editor {
+    pub fn close(cx: &mut gpui::App) {
+        if let Some(open) = cx.try_global::<OpenEditor>().map(|open| open.0) {
+            let _ = open.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     /// Opens the window, or brings the one that is already open to the front.
     pub fn open(controller: Arc<Mutex<Controller>>, cx: &mut gpui::App) -> anyhow::Result<()> {
         if let Some(open) = cx.try_global::<OpenEditor>().map(|open| open.0) {

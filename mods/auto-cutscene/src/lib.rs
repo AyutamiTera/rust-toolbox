@@ -6,7 +6,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    Dispatch, FieldValue, HookOptions,
 };
 
 const ID: &str = "auto-cutscene";
@@ -24,14 +24,17 @@ fn install(
     let settings = services.settings.get(ID)?;
 
     let gate = settings.clone();
-    runtime.hook_parsed(owner, dispatch, "S_PLAY_MOVIE", 1, HookOptions::default(), move |dispatch, event, _, _| {
+    runtime.hook_lazy_readonly(owner, dispatch, "S_PLAY_MOVIE", 1, HookOptions::default(), move |dispatch, view, _, _| {
         if !gate.enabled("enable") {
-            return ParsedHookOutcome::Pass;
+            return None;
         }
+        let Ok(event) = view.parsed(dispatch) else {
+            return None;
+        };
         let mut reply = event.clone();
         reply.insert("unk".into(), FieldValue::Byte(1));
         let _ = dispatch.write_message(true, "C_END_MOVIE", Some(1), &reply);
-        ParsedHookOutcome::Silenced
+        Some(false)
     })?;
     let switch = settings.clone();
     runtime.register_command(owner, &["skip"], move |_, dispatch, args| {

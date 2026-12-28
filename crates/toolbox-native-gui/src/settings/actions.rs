@@ -2,13 +2,19 @@ use super::*;
 use serde_json::json;
 
 const CONDITIONS: [&str; 2] = ["enableIfAbnormality", "disableIfAbnormality"];
-pub(super) const INPUTS: [(&str, &str, &str); 6] = [
+const EDGES: [&str; 2] = ["enableIfWarriorEdge", "disableIfWarriorEdge"];
+pub(super) const INPUTS: [(&str, &str, &str); 11] = [
     ("key", "Triggered Key on Action", "e.g. F2"),
     ("skillSubId", "Skill Sub-ID", "(optional)"),
     ("duration", "Duration of Key Repeats (ms)", "500"),
     ("interval", "Interval of Key Repeats (ms)", "20"),
     ("delay", "Delay before Action Starts (ms)", "0"),
     ("abnormalityId", "Buff ID", "Enter ID"),
+    ("waitForAbnormality", "Wait for Buff ID", "(optional)"),
+    ("enableIfSkillCooldown", "Only if on Cooldown", "e.g. 42"),
+    ("cooldownCorrector", "Hit Shortens Cooldown by (ms)", "(optional)"),
+    ("edgeValue", "Edge", "e.g. 10"),
+    ("disableIfSkillCooldown", "Only if Ready", "e.g. 36"),
 ];
 
 pub(super) struct Editor {
@@ -20,6 +26,11 @@ pub(super) struct Editor {
     pub(super) repeat: bool,
     pub(super) stop: bool,
     pub(super) condition: Option<usize>,
+    pub(super) edge: Option<usize>,
+    /// A new action for a skill that has some already.
+    pub(super) add: bool,
+    /// The rarer conditions are shown.
+    pub(super) more: bool,
     pub(super) inputs: [Entity<TextField>; INPUTS.len()],
     pub(super) error: Option<String>,
     pub(super) confirm_remove: bool,
@@ -52,12 +63,14 @@ impl Editor {
         cx: &mut Context<SettingsWindow>,
     ) -> Self {
         let action = &original["action"];
-        let condition = CONDITIONS.iter().position(|key| !action[*key].is_null());
+        let shown = |names: [&str; 2]| names.iter().position(|key| !action[*key].is_null());
+        let (condition, edge) = (shown(CONDITIONS), shown(EDGES));
+        let on_cooldown = ["enableIfSkillCooldown", "disableIfSkillCooldown"].iter().any(|key| !action[*key].is_null());
         let inputs = INPUTS.map(|(name, _, placeholder)| {
-            let name = if name == "abnormalityId" {
-                condition.map(|i| CONDITIONS[i]).unwrap_or(name)
-            } else {
-                name
+            let name = match name {
+                "abnormalityId" => condition.map_or(name, |i| CONDITIONS[i]),
+                "edgeValue" => edge.map_or(name, |i| EDGES[i]),
+                name => name,
             };
             let text = input_text(&action[name], name);
             let input = cx.new(|cx| {
@@ -90,6 +103,9 @@ impl Editor {
                 .is_some_and(|s| s.eq_ignore_ascii_case("keyRepeat")),
             stop: action["stopOnNextCast"] == true,
             condition,
+            add: false,
+            more: on_cooldown || edge.is_some() || !action["waitForAbnormality"].is_null(),
+            edge,
             original,
             initial: Value::Null,
             inputs,
@@ -104,16 +120,20 @@ impl Editor {
     pub(super) fn payload(&self, cx: &App) -> Value {
         let mut data = json!({
             "original": self.original,
+            "add": self.add,
             "trigger": if self.press { "onPress" } else { "onCast" },
             "action": if self.repeat { "keyRepeat" } else { "keyTap" },
             "stopOnNextCast": self.stop,
             "condition": self.condition.map(|idx| CONDITIONS[idx]).unwrap_or(""),
+            "edge": self.edge.map(|idx| EDGES[idx]).unwrap_or(""),
         });
         for ((name, _, _), field) in INPUTS.iter().zip(&self.inputs) {
             data[*name] = json!(field.read(cx).text.trim());
         }
-        if self.condition.is_none() {
-            data["abnormalityId"] = json!("");
+        for (choice, numbers) in [(self.condition, "abnormalityId"), (self.edge, "edgeValue")] {
+            if choice.is_none() {
+                data[numbers] = json!("");
+            }
         }
         data
     }
@@ -147,6 +167,24 @@ impl SettingsWindow {
             editor.saved = false;
             cx.notify();
         }
+    }
+
+    /// Shows another action of the same skill: `row`, or a new one. What was typed isn't thrown away.
+    pub(super) fn open_action(&mut self, row: Option<Value>, cx: &mut Context<Self>) {
+        if !self.finish_edit(cx) {
+            return;
+        }
+        let Some(old) = &mut self.action_editor else { return };
+        if old.payload(cx) != old.initial {
+            old.error = Some("Press Save Macro first, or Cancel to drop your changes.".to_owned());
+        } else {
+            let (skill, list_item, add) = (old.skill.clone(), old.list_item, row.is_none());
+            let mut editor = Editor::new(skill, list_item, row.unwrap_or_default(), cx);
+            editor.add = add;
+            editor.initial = editor.payload(cx);
+            self.action_editor = Some(editor);
+        }
+        cx.notify();
     }
 
     pub(super) fn cancel_action(&mut self, cx: &mut Context<Self>) {
@@ -199,6 +237,7 @@ impl SettingsWindow {
                         .or_else(|| rows.iter().rfind(|r| r["trigger"] == dest));
                     if let Some(row) = saved_row {
                         editor.original = row.clone();
+                        editor.add = false;
                     }
                 }
                 editor.initial = editor.payload(cx);

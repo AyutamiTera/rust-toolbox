@@ -131,7 +131,7 @@ fn change_bars(t: &mut Tcc, member: Id, change: impl FnOnce(&mut User)) {
 }
 /// Someone got an effect, or it was renewed (`BeginOrRefreshAbnormality`).
 fn add_effect(t: &mut Tcc, member: Id, effect: u32, duration: u32, stacks: i32) {
-    let Some(ab) = t.db.abnormality(effect).filter(|ab| ab.can_show()).cloned() else { return };
+    let Some(ab) = t.db.abnormality(effect).filter(|ab| ab.can_show()) else { return };
     let (now, shown, lists, size) = (t.now, shown(t), &t.settings.abnormality_settings.group, t.group.members.len() as u32);
     let (allowed, collapsible) = (lists.can_show(effect, t.game.me.class), lists.can_collapse(effect));
     let settings = &t.settings.group_window_settings;

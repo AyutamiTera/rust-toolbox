@@ -2,15 +2,15 @@
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
 use toolbox_core::{
-    CowHookOutcome, Dispatch, EventMetadata, FieldValue, HookOptions, Name, PacketView,
-    ParsedHookOutcome, RawHookOutcome,
+    CowHookOutcome, Dispatch, EventMetadata, FastHashMap, FieldValue, HookOptions, Name,
+    PacketView, ParsedHookOutcome, RawHookOutcome,
 };
 pub use toolbox_plugin::runtime::{Owner, Scope};
 type Callback = Arc<dyn Fn(&mut Runtime, &mut Dispatch, &Value) -> Result<()> + Send + Sync>;
@@ -61,15 +61,15 @@ struct State {
     // Keep one internal owner per generation. A timer tick or command should
     // only pin the owner, never copy the module and hook-tag strings.
     owners: HashMap<(String, Scope), Arc<Owner>>,
-    active_owners: HashMap<usize, Arc<Owner>>,
+    active_owners: FastHashMap<usize, Arc<Owner>>,
     events: HashMap<String, Arc<Vec<Subscription>>>,
-    timers: BTreeMap<u64, Timer>,
+    timers: FastHashMap<u64, Timer>,
     timer_deadlines: BTreeSet<(u64, u64)>,
     deferred: BTreeMap<u64, (Arc<Owner>, Callback)>,
     commands: HashMap<String, CommandEntry>,
     clock: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     now: u64,
-    errors: Vec<String>,
+    errors: VecDeque<String>,
 }
 impl State {
     fn id(&mut self) -> Result<u64> {
@@ -99,8 +99,8 @@ pub struct Runtime {
     depth: Arc<AtomicUsize>,
     error_seq: Arc<AtomicU64>,
 }
-struct Depth(Arc<AtomicUsize>);
-impl Drop for Depth {
+struct Depth<'a>(&'a AtomicUsize);
+impl Drop for Depth<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
@@ -119,13 +119,13 @@ impl Runtime {
         ensure!(self.state.lock().unwrap().valid(owner), "Module scope is unloaded");
         Ok(())
     }
-    fn enter(&self) -> Result<Depth> {
+    fn enter(&self) -> Result<Depth<'_>> {
         let depth = self.depth.fetch_add(1, Ordering::AcqRel);
         if depth >= 64 {
             self.depth.fetch_sub(1, Ordering::AcqRel);
             anyhow::bail!("Native callback nesting limit exceeded");
         }
-        Ok(Depth(self.depth.clone()))
+        Ok(Depth(&self.depth))
     }
     pub fn set_clock(&self, clock: Arc<dyn Fn() -> u64 + Send + Sync>) {
         self.state.lock().unwrap().clock = Some(clock);
@@ -359,6 +359,9 @@ impl Runtime {
         Ok(id)
     }
     pub fn off(&mut self, id: u64) {
+        self.off_shared(id);
+    }
+    fn off_shared(&self, id: u64) {
         for entries in self.state.lock().unwrap().events.values_mut() {
             Arc::make_mut(entries).retain(|entry| entry.id != id);
         }
@@ -385,7 +388,7 @@ impl Runtime {
             .cloned() else { return };
         for entry in entries.iter() {
             if entry.once {
-                self.off(entry.id);
+                self.off_shared(entry.id);
             }
             self.invoke(dispatch, &entry.owner, value, &entry.callback);
         }
@@ -393,9 +396,9 @@ impl Runtime {
     fn error(&self, error: String) {
         let mut state = self.state.lock().unwrap();
         if state.errors.len() == 64 {
-            state.errors.remove(0);
+            state.errors.pop_front();
         }
-        state.errors.push(error);
+        state.errors.push_back(error);
         self.error_seq.fetch_add(1, Ordering::Release);
     }
     #[inline]
@@ -403,13 +406,13 @@ impl Runtime {
         self.error_seq.load(Ordering::Acquire)
     }
     pub fn errors(&self) -> Vec<String> {
-        self.state.lock().unwrap().errors.clone()
+        self.state.lock().unwrap().errors.iter().cloned().collect()
     }
     pub fn record_error(&self, error: String) {
         self.error(error);
     }
     fn invoke(
-        &mut self,
+        &self,
         dispatch: &mut Dispatch,
         owner: &Owner,
         value: &Value,

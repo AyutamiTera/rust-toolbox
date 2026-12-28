@@ -2,9 +2,11 @@
 use crate::settings::Bank;
 
 /// What to type before "ui", and the mod whose page it opens.
-pub const COMMANDS: [(&str, &str); 16] = [
+pub const COMMANDS: [(&str, &str); 19] = [
     ("aacoin", "aacoin"),
     ("al", "auto-ice-lances"),
+    ("auras", "no-more-auras"),
+    ("bc", "broker-checker"),
     ("bcards", "auto-boss-cards"),
     ("bn", "battle-notify"),
     ("cc", "camera-control"),
@@ -19,6 +21,7 @@ pub const COMMANDS: [(&str, &str); 16] = [
     ("guide", "tera-guide"),
     ("ten", "true-everful-nostrum"),
     ("scythe", "warrior-scythe-counter"),
+    ("sdw", "skill-direction-warrior"),
 ];
 
 /// Asks Toolbox for a window. Only Fps Utils needs to know which game asked; others use 0.

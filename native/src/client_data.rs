@@ -234,7 +234,7 @@ impl ClientData {
             }
             drop(cache);
             if should_compact {
-                crate::compact_heap();
+                crate::reclaim_memory();
             }
             Ok(())
         })();
@@ -438,6 +438,16 @@ impl ClientData {
         let mut cache = self.cache.lock().unwrap();
         cache.closed = true;
         cache.ticket.take();
+        cache.users.clear();
+        cache.users.shrink_to_fit();
+        cache.items = ItemRows::default();
+        cache.continents.clear();
+        cache.continents.shrink_to_fit();
+        cache.abnormalities.clear();
+        cache.abnormalities.shrink_to_fit();
+        cache.archived_items = Archive::default();
+        cache.archived_abnormalities = Archive::default();
+        cache.pool = Pool::new();
     }
 }
 

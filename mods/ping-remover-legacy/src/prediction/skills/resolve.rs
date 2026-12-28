@@ -4,7 +4,7 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use toolbox_core::FastHashSet as HashSet;
 #[derive(Clone, Debug, Default)]
 pub struct PlanFlags {
     entries: [(&'static str, bool); 6],
@@ -124,7 +124,7 @@ impl Visited {
             self.inline[self.len] = value;
             self.len += 1;
         } else {
-            self.overflow.get_or_insert_with(HashSet::new).insert(value);
+            self.overflow.get_or_insert_with(HashSet::default).insert(value);
         }
     }
 }
@@ -351,8 +351,15 @@ impl Evaluate<'_> {
             let remaining = (length.duration
                 - (elapsed + delay) * self.frame.action.speed_real())
             .abs();
+            // The server is up to 25 ms ahead of the charge shown here. Letting go of Radiant Arrow or
+            // the like just before the next stage gave that stage there and was refused, so wait for it.
+            let next_soon = job == 5
+                && current_ref.is_some_and(|c| (stage as usize) + 1 < c.charge_stages.len())
+                && remaining / self.frame.action.speed_real() <= 30.;
             if elapsed <= 30. {
                 delay = -minimum(elapsed, 15.).abs();
+            } else if next_soon {
+                delay = -remaining / self.frame.action.speed_real() - 5.;
             } else if remaining <= 30. {
                 delay = -remaining.abs() - 25.;
             }

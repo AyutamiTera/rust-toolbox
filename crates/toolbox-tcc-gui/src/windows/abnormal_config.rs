@@ -49,7 +49,7 @@ impl Dialog for View {
         if hub::is_fixture(cx) && self.selected.is_none() { self.selected = rows.first().copied(); }
         let panel = || div().m(u(5.)).rounded(u(8.)).bg(theme::REVAMP_DARKER_BACKGROUND.a(0.5));
         let column = |s: Div, right: bool| if right { s.w(u(DETAILS)).flex_none() } else { s.flex_1().min_w_0() };
-        let details = self.selected.and_then(|id| t.db.abnormality(id)).map(|ab| self.details(ab, &t.settings.abnormality_settings));
+        let details = self.selected.and_then(|id| t.db.abnormality(id)).map(|ab| self.details(&ab, &t.settings.abnormality_settings));
         div().m(px(10.)).w(u(SIZE.0 - 10.)).h(u(SIZE.1 - 10.)).col().rounded(u(5.)).bg(theme::REVAMP_BACKGROUND.a(0.98)).border_1().border_color(theme::REVAMP_BORDER).drop_shadow().p(u(5.))
             .child(div().row().flex_none().h(u(32.)).px(u(5.)).cursor_move().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.start_drag()))
                 .child(div().m(u(6.)).child(icon("Tera", theme::WHITE.a(0.4)).size(u(20.))))
@@ -60,7 +60,7 @@ impl Dialog for View {
                     let tcc = hub::shared(cx);
                     let t = hub::lock(&tcc);
                     let selected = this.dialog.selected;
-                    range.filter_map(|at| { let ab = t.db.abnormality(*rows.get(at)?)?; Some(row(ab, at, selected == Some(ab.id), cx)) }).collect::<Vec<_>>()
+                    range.filter_map(|at| { let ab = t.db.abnormality(*rows.get(at)?)?; Some(row(&ab, at, selected == Some(ab.id), cx)) }).collect::<Vec<_>>()
                 })).size_full().track_scroll(&self.list)).child(scroll_bar(self.list.0.borrow().base_handle.clone())))
                 .child(column(panel(), true).children(details)))
             .child(div().flex().flex_none()
@@ -88,7 +88,7 @@ impl Dialog for View {
 fn find(t: &Tcc, text: &str, filter: Filter) -> Vec<u32> {
     let (text, s) = (text.trim().to_lowercase(), &t.settings.abnormality_settings);
     let white = |lists: &AbnormalityLists, id: u32| lists.whitelist.values().any(|ids| ids.contains(&id));
-    let mut found: Vec<u32> = t.db.abnormalities.values().filter(|ab| ab.can_show())
+    let mut found: Vec<u32> = t.db.abnormalities.values_ref().filter(|ab| ab.can_show())
         .filter(|ab| (!filter.favorite || ab.kind == AbnormalityType::Special) && (!filter.own_white || white(&s.own, ab.id)) && (!filter.group_white || white(&s.group, ab.id))
             && (!filter.own_collapsible || s.own.can_collapse(ab.id)) && (!filter.group_collapsible || s.group.can_collapse(ab.id)))
         .filter(|ab| text.is_empty() || ab.name.to_lowercase().contains(&text) || ab.id.to_string().contains(&text))

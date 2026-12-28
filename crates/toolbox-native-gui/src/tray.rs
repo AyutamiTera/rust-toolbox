@@ -1,4 +1,5 @@
 use async_channel::{Receiver, Sender};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::mem::{size_of, zeroed};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
@@ -189,6 +190,22 @@ unsafe extern "system" fn tray_wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+/// 0 while Toolbox runs, 1 when it closes, 2 when it was opened again meanwhile.
+static CLOSING: AtomicU8 = AtomicU8::new(0);
+
+/// Toolbox was opened again: brings the window back, or opens it anew if it is closing.
+pub fn restore() {
+    if CLOSING.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire) == Err(0) {
+        send_tray_action(TrayAction::Restore);
+    }
+}
+pub fn closes() {
+    CLOSING.store(1, Ordering::Release);
+}
+pub fn opened_again() -> bool {
+    CLOSING.load(Ordering::Acquire) == 2
+}
+
 fn send_tray_action(action: TrayAction) {
     if let Some(lock) = TRAY_TX.get() {
         if let Ok(guard) = lock.lock() {
@@ -276,5 +293,24 @@ pub fn current_process_memory() -> ProcessMemoryStats {
                 pmc.WorkingSetSize
             } as u64,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_toolbox_again_shows_it_or_waits_until_it_is_closed() {
+        let (tx, rx) = async_channel::unbounded();
+        *TRAY_TX.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(tx);
+        restore();
+        assert_eq!(rx.try_recv(), Ok(TrayAction::Restore));
+        closes();
+        assert!(!opened_again());
+        restore();
+        restore();
+        assert!(opened_again() && rx.try_recv().is_err());
+        CLOSING.store(0, Ordering::Release);
     }
 }

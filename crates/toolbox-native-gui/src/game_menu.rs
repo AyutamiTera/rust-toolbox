@@ -56,6 +56,11 @@ struct LastPlace(i32, i32);
 impl gpui::Global for LastPlace {}
 
 impl GameMenu {
+    pub fn close_open(cx: &mut App) {
+        if let Some(open) = cx.try_global::<OpenMenu>().map(|open| open.0) {
+            let _ = open.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     /// Opens the window, or brings the open one to the front with the page that was asked for.
     pub fn open(ask: Ask, cx: &mut App) -> anyhow::Result<()> {
         let behind = native::foreground();

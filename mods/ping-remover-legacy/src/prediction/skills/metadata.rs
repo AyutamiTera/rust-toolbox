@@ -2,13 +2,11 @@ use crate::compact_attributes::{Atoms, Cell, CellValue, Pool};
 use anyhow::{ensure, Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, RwLock,
-    },
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    Arc, RwLock,
 };
+use toolbox_core::{FastHashMap as HashMap, FastHashSet as HashSet};
 #[derive(Clone, Debug)]
 pub struct Arrow {
     pub skill: u32,
@@ -834,10 +832,10 @@ impl Default for Tables {
             state: RwLock::new(State {
                 pool: Pool::new(),
                 entries: IndexMap::new(),
-                index: HashMap::new(),
+                index: HashMap::default(),
                 config: Arc::new(json!({})),
-                disabled: HashSet::new(),
-                arrows: HashMap::new(),
+                disabled: HashSet::default(),
+                arrows: HashMap::default(),
             }),
             version: AtomicU64::new(0),
             count: AtomicUsize::new(0),
@@ -868,7 +866,7 @@ impl Tables {
         config: Value,
     ) -> Result<()> {
         let mut entries = IndexMap::with_capacity(packed.len());
-        let mut index = HashMap::with_capacity(packed.len());
+        let mut index = HashMap::with_capacity_and_hasher(packed.len(), Default::default());
         for (key, cell) in packed {
             let numeric = canonical(&key);
             let (slot, _) = entries.insert_full(key, SkillEntry::Packed(cell));
@@ -877,7 +875,7 @@ impl Tables {
             }
         }
         index.shrink_to_fit();
-        let mut disabled = HashSet::new();
+        let mut disabled = HashSet::default();
         if let Some(config) = config.as_object() {
             for (base, subskills) in config {
                 let Some(base) = canonical(base) else {
@@ -925,8 +923,8 @@ impl Tables {
         let mut state = self.state.write().unwrap();
         state.pool = Pool::new();
         state.entries = IndexMap::new();
-        state.index = HashMap::new();
-        state.disabled = HashSet::new();
+        state.index = HashMap::default();
+        state.disabled = HashSet::default();
         state.config = Arc::new(json!({}));
         self.count.store(0, Ordering::Release);
         self.has_disabled.store(false, Ordering::Release);

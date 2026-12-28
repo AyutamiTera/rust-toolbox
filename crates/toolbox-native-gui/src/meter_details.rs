@@ -62,7 +62,17 @@ pub struct DetailsWindow {
     error: Option<String>,
     rendered_size: (f32, f32),
 }
+#[derive(Default)]
+struct OpenDetails(Vec<gpui::WindowHandle<DetailsWindow>>);
+impl gpui::Global for OpenDetails {}
+
 impl DetailsWindow {
+    pub fn close(cx: &mut gpui::App) {
+        let handles = std::mem::take(&mut cx.default_global::<OpenDetails>().0);
+        for handle in handles {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     #[cfg(feature = "ui-verify")]
     pub fn render_fixture(&mut self, cx: &mut Context<Self>) {
         use toolbox_native::shinra::{
@@ -149,7 +159,8 @@ impl DetailsWindow {
         player: u32,
         cx: &mut gpui::App,
     ) -> anyhow::Result<()> {
-        Self::open_visible(controller, Some((id, server, player)), true, cx)?;
+        let handle = Self::open_visible(controller, Some((id, server, player)), true, cx)?;
+        cx.default_global::<OpenDetails>().0.push(handle);
         Ok(())
     }
     pub fn open_visible(
@@ -1203,17 +1214,19 @@ impl Render for DetailsWindow {
                     ),
             );
         }
-        body.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, _, window, _| {
-                if let Err(error) = crate::meter_window::start_drag(window) {
-                    view.controller.lock().unwrap().note(
-                        "ERROR",
-                        format!("[Shinra] Moving player details: {error:#}"),
-                    );
-                }
-            }),
-        )
+        gpui::image_cache(gpui::retain_all("details-images"))
+            .size_full()
+            .child(body.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, _| {
+                    if let Err(error) = crate::meter_window::start_drag(window) {
+                        view.controller.lock().unwrap().note(
+                            "ERROR",
+                            format!("[Shinra] Moving player details: {error:#}"),
+                        );
+                    }
+                }),
+            ))
     }
 }
 /// The player details window's size at scale 1: wide enough for the DPS table,

@@ -35,9 +35,9 @@ impl gpui::AssetSource for MeterAssets {
             };
         }
         Ok(ICONS
-            .iter()
-            .find(|(name, _)| *name == path)
-            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+            .binary_search_by_key(&path, |(name, _)| *name)
+            .ok()
+            .map(|index| Cow::Borrowed(ICONS[index].1)))
     }
     fn list(&self, path: &str) -> anyhow::Result<Vec<gpui::SharedString>> {
         Ok(ICONS

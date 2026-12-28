@@ -115,7 +115,7 @@ impl Movement {
             "S_ACTION_STAGE",
             options(100., None, Some(false)),
             move |host, dispatch, view, _| {
-                if let Some(r) = view.flat() {
+                if let Some(r) = view.flat_header() {
                     if !f_st_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -294,7 +294,7 @@ impl Movement {
                 if !state.has_decoy.load(Ordering::Acquire) {
                     return Ok(None);
                 }
-                let (end_type, end_id) = if let Some(r) = view.flat() {
+                let (end_type, end_id) = if let Some(r) = view.flat_header() {
                     if !f_ae_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))

@@ -41,9 +41,10 @@ impl Dialog for View {
     fn new(_: WindowId, _: &mut Window, _: &mut Context<Sheet<Self>>) -> Self { Self { page: 0, picture: Glide::at(1.), scrolling: Scrolling::default() } }
     fn shown(&mut self, window: &mut Window, cx: &mut Context<Sheet<Self>>) {
         window.blur(cx);
+        hub::with(cx, |t| { t.reload_external_settings(); });
         self.open(cx.global_mut::<Hub>().settings_page.take().unwrap_or(self.page));
     }
-    fn closed(&mut self, cx: &mut Context<Sheet<Self>>) { hub::with(cx, |t| { hotkeys::pause(t, false); t.save_settings(); }); }
+    fn closed(&mut self, cx: &mut Context<Sheet<Self>>) { hub::with(cx, |t| { hotkeys::pause(t, false); t.reload_external_settings(); t.finish(); }); }
     fn animating(&self, _: &Tcc) -> Option<u64> { self.picture.running().then_some(16) }
     fn render(&mut self, t: &mut Tcc, _: &mut Window, cx: &mut Context<Sheet<Self>>) -> AnyElement {
         if hub::is_fixture(cx) { for action in t.take_actions() { if let Action::Ui(UiAction::SettingsPage(page)) = action { self.page = page; } } }

@@ -50,7 +50,7 @@ fn source(t: &Tcc, filter: &str) -> u64 {
 /// Who has how many.
 fn owners(item: MergedItem) -> impl Fn(&mut Tcc) -> AnyElement + 'static {
     move |t| {
-        let (name, color) = t.db.item(item.id).map_or_else(|| (format!("Unknown item ({})", item.id), theme::WHITE), |i| (i.name.clone(), theme::grade(i.grade)));
+        let (name, color) = t.db.item(item.id).map_or_else(|| (format!("Unknown item ({})", item.id), theme::WHITE), |i| (i.name.to_owned(), theme::grade(i.grade)));
         tip_box().px(px(10.)).py(px(6.)).col().child(div().text_size(px(14.)).text_color(color).child(name)).child(separator(pale(2)).my(px(3.)))
             .children(item.owners.iter().map(|(owner, amount)| div().flex().child(div().w(px(120.)).truncate().text_color(Color::rgb(0xAAAAAA)).child(owner.clone())).child(amount.to_string())))
             .into_any_element()

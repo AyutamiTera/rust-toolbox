@@ -30,7 +30,7 @@ pub fn dump(t: &mut Tcc) {
         ("Nearby players", t.game.nearby_players.len()), ("Nearby NPCs", t.game.nearby_npcs.len()), ("Characters", t.game.account.characters.len()),
         ("Chat messages", t.chat.messages.len()), ("Waiting chat messages", t.chat.queue.len()),
         ("Notifications", t.notifications.shown.len() + t.notifications.queue.len()), ("Known effects", t.db.abnormalities.len()),
-        ("Known items", t.db.items.len()), ("Known monsters", t.db.monsters.len()), ("Known skills", t.db.skills.values().map(|skills| skills.len()).sum()),
+        ("Known items", t.db.items.len()), ("Known monsters", t.db.monsters.len()), ("Known skills", t.db.skills.total_len()),
         ("System messages", t.db.messages.len()),
     ];
     let mut text = format!("Memory details\nTotal: {:.0} MB, CPU: {:.2}%", t.perf.memory_mb, t.perf.cpu_percent);

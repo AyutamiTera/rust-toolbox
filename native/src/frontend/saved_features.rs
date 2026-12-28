@@ -45,6 +45,7 @@ const IDS: &[&str] = &[
     "achievement-tracker",
     "party-deaths-notifier",
     "warrior-scythe-counter",
+    "skill-direction-warrior",
     "emulator-swapper",
     "tcc",
     "tera-guide",
@@ -67,7 +68,7 @@ pub fn live_switch(id: &str) -> bool {
         | "auto-pet" | "auto-vanguard" | "auto-wine" | "true-everful-nostrum" | "justspamf" | "no-more-motes"
         | "salt-remover" | "sorc-arcane-pulse-charge" | "sorc-fusion-counter"
         | "achievement-tracker" | "party-deaths-notifier" | "emulator-swapper" | "translate-chat" | "translate-chat-ai"
-        | "warrior-scythe-counter")
+        | "warrior-scythe-counter" | "skill-direction-warrior")
 }
 pub(super) fn key(id: &str) -> &'static str {
     if id == "auto-cutscene" {
@@ -99,6 +100,9 @@ fn load(file: &Path, id: &str) -> std::io::Result<Vec<u8>> {
         }
         Err(e) if id == crate::party_deaths::ID && e.kind() == std::io::ErrorKind::NotFound => {
             Ok(crate::party_deaths::SETTINGS.into())
+        }
+        Err(e) if id == crate::skill_direction::ID && e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(crate::skill_direction::SETTINGS.into())
         }
         Err(e) if id == crate::scythe_counter::ID && e.kind() == std::io::ErrorKind::NotFound => {
             Ok(crate::scythe_counter::SETTINGS.into())

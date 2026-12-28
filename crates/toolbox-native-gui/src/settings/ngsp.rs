@@ -22,6 +22,30 @@ pub(super) const SWITCHES: &[cards::Switch] = &[
         "Tells you in chat when you are missing a buff in a dungeon fight, such as nostrum.",
     ),
 ];
+pub(super) const SKILLS: &[cards::Switch] = &[
+    (
+        "warriorChainGuard",
+        "Only Chained Skills",
+        "Holds back Rain of Blows, Traverse Cut, Blade Draw, Scythe and Blade Frenzy when they would come out slow, without their chain.",
+    ),
+    (
+        "warriorBladeRetry",
+        "Single Blade Draw in Deadly Gamble",
+        "Sends the fast Blade Draw to the server once, not again and again. Keep it on unless Blade Draw often doesn't come out.",
+    ),
+];
+pub(super) const POTIONS: &[cards::Switch] = &[
+    (
+        "warriorItemQueue",
+        "Potions Wait for Your Chain",
+        "A potion used in Blade Waltz or right after a parry waits until the chain is over, so it can't break it.",
+    ),
+    (
+        "warriorItemCancel",
+        "Skip Them Instead",
+        "Doesn't use the potion at all at such a moment. You press it again later.",
+    ),
+];
 
 impl SettingsWindow {
     pub(super) fn ngsp_section(
@@ -41,7 +65,23 @@ impl SettingsWindow {
             .py(px(12.))
             .children(self.pot_note(camera::SERVER_WAIT.key, cx))
             .into_any_element(),
-            self.play_card("In the Toolbox chat channel, type \"ngsp off\" or \"ngsp on\" to turn NGSP off or on. Type \"ngsp ping\" to see your ping."),
+            self.fps_card("Warrior Skills", "Other classes aren't changed by this.")
+                .child(self.fps_switches(SKILLS, cx))
+                .children(SKILLS.iter().filter_map(|(key, ..)| self.pot_note(key, cx)))
+                .into_any_element(),
+            self.fps_card("Warrior Potions", "For the best HP and MP potions, both elixirs and the Federation Supplies draught. Other items are never held back.")
+                .child(self.fps_switches(POTIONS, cx))
+                .children(POTIONS.iter().filter_map(|(key, ..)| self.pot_note(key, cx)))
+                .into_any_element(),
+            self.dial_card(&camera::WALTZ_WAIT, "A potion never waits longer than this in Blade Waltz.", cx)
+                .py(px(12.))
+                .children(self.pot_note(camera::WALTZ_WAIT.key, cx))
+                .into_any_element(),
+            self.dial_card(&camera::PARRY_WAIT, "A potion never waits longer than this after a parry.", cx)
+                .py(px(12.))
+                .children(self.pot_note(camera::PARRY_WAIT.key, cx))
+                .into_any_element(),
+            self.play_card("In the Toolbox chat channel, type \"ngsp off\" or \"ngsp on\" to turn NGSP off or on. Type \"ngping\" to see your ping. For Warriors, \"wch\", \"wbr\" and \"ngpot\" show how the switches above are doing."),
         ];
         if !on {
             cards.insert(0, self.mod_off(if by_chat {
@@ -81,8 +121,10 @@ mod tests {
     fn clicking_the_page_saves_every_setting() -> anyhow::Result<()> {
         let mut page = page_test::Page::open("ngsp_100", 1400.)?;
         page.click_switches(SWITCHES);
+        page.click_switches(SKILLS);
+        page.click_switches(POTIONS);
         // The last switch has the keyboard now. Each press flips it once.
-        let last = SWITCHES.last().unwrap().0;
+        let last = POTIONS.last().unwrap().0;
         let on = page.saved()[last] == true;
         for on in [!on, on] {
             page.press_key("space");
@@ -103,9 +145,15 @@ mod tests {
         assert_eq!(page.error().as_deref(), Some("Type a number from 50 to 2000."));
         page.press_key("escape");
         assert_eq!(page.error(), None);
+        for (dial, less) in [(&camera::WALTZ_WAIT, 1000), (&camera::PARRY_WAIT, 2100)] {
+            page.click_saves(&format!("camera.{}.0", dial.key), dial.key, json!(less));
+            page.click_saves(&format!("camera.{}.2", dial.key), dial.key, json!(less + 100));
+        }
         // The page covers every setting. The mod's own On switch is in My Mods.
-        let missing = page.missing(|key| key == wait || SWITCHES.iter().any(|(name, ..)| *name == key));
-        assert_eq!(missing, ["enabled"]);
+        // The diagnostics are only for finding mistakes: "ngdiag" in chat.
+        let dials = [wait, camera::WALTZ_WAIT.key, camera::PARRY_WAIT.key];
+        let missing = page.missing(|key| dials.contains(&key) || [SWITCHES, SKILLS, POTIONS].concat().iter().any(|(name, ..)| *name == key));
+        assert_eq!(missing, ["enabled", "warriorDiagnostics"]);
         page.close()
     }
 }

@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use toolbox_plugin::FastHashMap as HashMap;
 pub const CLASSES: [&str; 13] = [
     "warrior",
     "lancer",
@@ -85,11 +85,11 @@ impl Default for State {
             name: "Default.Name".into(),
             class: "Default.Class".into(),
             template: 11006,
-            entities: HashMap::new(),
-            abnormalities: HashMap::new(),
-            abnormal_enrage: HashMap::new(),
-            skills: HashMap::new(),
-            items: HashMap::new(),
+            entities: HashMap::default(),
+            abnormalities: HashMap::default(),
+            abnormal_enrage: HashMap::default(),
+            skills: HashMap::default(),
+            items: HashMap::default(),
             party: IndexMap::new(),
         }
     }

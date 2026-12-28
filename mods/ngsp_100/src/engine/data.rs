@@ -4,8 +4,8 @@ use flate2::read::DeflateDecoder;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use toolbox_plugin::{FastHashMap as HashMap, FastHashSet as HashSet};
 
 const ASSET_LIMIT: u64 = 16 * 1024 * 1024;
 /// The skills of every template, each packed on its own, as only one character's are needed at a time.
@@ -161,7 +161,7 @@ impl Rules {
                 .with_context(|| format!("Reading NGSP skill template {template}"))?,
             movements: match self.movements.get(&template) {
                 Some(data) => unpack(data, "movements.res")?,
-                None => HashMap::new(),
+                None => HashMap::default(),
             },
         }))
     }

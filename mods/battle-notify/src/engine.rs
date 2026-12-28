@@ -248,7 +248,7 @@ pub fn install(
                 opts,
                 move |dispatch, view, _, _| {
                     let now = (state.clock)();
-                    let handled = if let Some(reader) = view.flat() {
+                    let handled = if let Some(reader) = view.flat_header() {
                         match name {
                             "S_ABNORMALITY_BEGIN" | "S_ABNORMALITY_REFRESH" => {
                                 if let (Some(ft), Some(fi), Some(fd), Some(fs)) =

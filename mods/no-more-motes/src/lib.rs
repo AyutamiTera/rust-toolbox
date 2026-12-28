@@ -6,7 +6,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    Dispatch, FieldValue, HookOptions,
 };
 
 const ID: &str = "no-more-motes";
@@ -24,14 +24,20 @@ fn install(
     let settings = services.settings.get(ID)?;
 
     let gate = settings.clone();
-    runtime.hook_parsed(owner, dispatch, "S_SPAWN_DROPITEM", 9, HookOptions::default(), move |_, event, _, _| {
-        let hidden = gate.enabled("enabled")
-            && match event.get("item").and_then(FieldValue::as_u64) {
-                Some(8001 | 8002) => true,
-                Some(8008..=8023) => gate.enabled("mysticMode"),
-                _ => false,
-            };
-        if hidden { ParsedHookOutcome::Silenced } else { ParsedHookOutcome::Pass }
+    runtime.hook_lazy_readonly(owner, dispatch, "S_SPAWN_DROPITEM", 9, HookOptions::default(), move |dispatch, view, _, _| {
+        if !gate.enabled("enabled") {
+            return None;
+        }
+        let item = view
+            .flat_header()
+            .and_then(|h| h.u64("item"))
+            .or_else(|| view.parsed(dispatch).ok().and_then(|e| e.get("item").and_then(FieldValue::as_u64)));
+        let hidden = match item {
+            Some(8001 | 8002) => true,
+            Some(8008..=8023) => gate.enabled("mysticMode"),
+            _ => false,
+        };
+        if hidden { Some(false) } else { None }
     })?;
     let switch = settings.clone();
     runtime.register_command(owner, &["nmm"], move |_, dispatch, args| {

@@ -1756,34 +1756,45 @@ pub(crate) fn install(
 
     if dispatch.opcode_for_name("S_NPC_MENU_SELECT").is_some() {
         let d = Arc::clone(&driver);
-        runtime.hook_parsed(
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             "S_NPC_MENU_SELECT",
             1,
             visible_opts,
-            move |dispatch, event, _fake, _meta| {
-                if as_i32(event.get("type")) == Some(BROKER_CONTRACT_TYPE) {
+            move |dispatch, view, _fake, _meta| {
+                let kind = view
+                    .flat_header()
+                    .and_then(|h| h.i32("type"))
+                    .or_else(|| view.parsed(dispatch).ok().and_then(|e| as_i32(e.get("type"))));
+                if kind == Some(BROKER_CONTRACT_TYPE) {
                     let mut actions = Actions::default();
                     d.state.lock().unwrap().set_busy(true, &mut actions);
                     d.apply(dispatch, actions);
                 }
-                ParsedHookOutcome::Pass
+                None
             },
         )?;
     }
 
     if dispatch.opcode_for_name("S_REQUEST_CONTRACT").is_some() {
         let d = Arc::clone(&driver);
-        runtime.hook_parsed(
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             "S_REQUEST_CONTRACT",
             1,
             visible_opts,
-            move |dispatch, event, _fake, _meta| {
-                if as_i32(event.get("type")) == Some(BROKER_CONTRACT_TYPE) {
-                    let contract_id = as_i32(event.get("id"));
+            move |dispatch, view, _fake, _meta| {
+                let pair = view
+                    .flat_header()
+                    .map(|h| (h.i32("type"), h.i32("id")))
+                    .or_else(|| {
+                        view.parsed(dispatch)
+                            .ok()
+                            .map(|e| (as_i32(e.get("type")), as_i32(e.get("id"))))
+                    });
+                if let Some((Some(BROKER_CONTRACT_TYPE), contract_id)) = pair {
                     let mut actions = Actions::default();
                     {
                         let mut st = d.state.lock().unwrap();
@@ -1792,7 +1803,7 @@ pub(crate) fn install(
                     }
                     d.apply(dispatch, actions);
                 }
-                ParsedHookOutcome::Pass
+                None
             },
         )?;
     }
@@ -1802,28 +1813,35 @@ pub(crate) fn install(
             continue;
         }
         let d = Arc::clone(&driver);
-        runtime.hook_parsed(
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             packet_name,
             1,
             visible_opts,
-            move |dispatch, event, _fake, _meta| {
-                if as_i32(event.get("type")) != Some(BROKER_CONTRACT_TYPE) {
-                    return ParsedHookOutcome::Pass;
-                }
-                let contract_id = as_i32(event.get("id"));
+            move |dispatch, view, _fake, _meta| {
+                let pair = view
+                    .flat_header()
+                    .map(|h| (h.i32("type"), h.i32("id")))
+                    .or_else(|| {
+                        view.parsed(dispatch)
+                            .ok()
+                            .map(|e| (as_i32(e.get("type")), as_i32(e.get("id"))))
+                    });
+                let Some((Some(BROKER_CONTRACT_TYPE), contract_id)) = pair else {
+                    return None;
+                };
                 let mut actions = Actions::default();
                 {
                     let mut st = d.state.lock().unwrap();
                     if st.broker_contract.is_some() && st.broker_contract != contract_id {
-                        return ParsedHookOutcome::Pass;
+                        return None;
                     }
                     st.broker_contract = None;
                     st.set_busy(false, &mut actions);
                 }
                 d.apply(dispatch, actions);
-                ParsedHookOutcome::Pass
+                None
             },
         )?;
     }
@@ -1853,7 +1871,7 @@ pub(crate) fn install(
         .is_some()
     {
         let d = Arc::clone(&driver);
-        runtime.hook_parsed(
+        runtime.hook_parsed_readonly(
             owner,
             dispatch,
             "S_TRADE_BROKER_WAITING_ITEM_LIST",
@@ -1863,14 +1881,17 @@ pub(crate) fn install(
                 let mut actions = Actions::default();
                 let outcome = d.state.lock().unwrap().result(event, &mut actions);
                 d.apply(dispatch, actions);
-                outcome
+                match outcome {
+                    ParsedHookOutcome::Silenced => Some(false),
+                    _ => None,
+                }
             },
         )?;
     }
 
     if dispatch.opcode_for_name("C_SHOW_ITEM_TOOLTIP_EX").is_some() {
         let d = Arc::clone(&driver);
-        runtime.hook_parsed(
+        runtime.hook_parsed_readonly(
             owner,
             dispatch,
             "C_SHOW_ITEM_TOOLTIP_EX",
@@ -1880,14 +1901,14 @@ pub(crate) fn install(
                 let mut actions = Actions::default();
                 d.state.lock().unwrap().manual_tooltip(event, &mut actions);
                 d.apply(dispatch, actions);
-                ParsedHookOutcome::Pass
+                None
             },
         )?;
     }
 
     if dispatch.opcode_for_name("S_SHOW_ITEM_TOOLTIP").is_some() {
         let d = Arc::clone(&driver);
-        runtime.hook_parsed(
+        runtime.hook_parsed_readonly(
             owner,
             dispatch,
             "S_SHOW_ITEM_TOOLTIP",
@@ -1897,7 +1918,10 @@ pub(crate) fn install(
                 let mut actions = Actions::default();
                 let outcome = d.state.lock().unwrap().tooltip(event, &mut actions);
                 d.apply(dispatch, actions);
-                outcome
+                match outcome {
+                    ParsedHookOutcome::Silenced => Some(false),
+                    _ => None,
+                }
             },
         )?;
     }
@@ -1939,7 +1963,7 @@ pub(crate) fn install(
         let d = Arc::clone(&driver);
         let game = services.game.clone();
         runtime.on(owner, "game.enter_game", false, move |_, dispatch, _| {
-            let ready = !game.snapshot().loading;
+            let ready = !game.is_loading();
             let mut actions = Actions::default();
             d.state.lock().unwrap().set_ready(ready, &mut actions);
             d.apply(dispatch, actions);

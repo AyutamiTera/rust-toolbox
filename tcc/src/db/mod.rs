@@ -3,12 +3,22 @@
 //! hidden monsters) go through the `edit_*` functions, which put a new one in place.
 //! `load` reads it from the downloaded tables, `update` says which of them are out of date.
 use crate::{abnormality::Abnormality, enums::*, game::Server, skill::Skill, Tcc};
-use std::{collections::{BTreeMap, HashMap, HashSet}, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
+use toolbox_core::FastHashMap;
 
+pub mod compact;
 mod extra;
 mod load;
 mod save;
 pub mod update;
+pub use compact::{
+    AbnormalityRef, AbnormalityTable, CowTable, ItemRef, ItemTable, MessageRef, MessageTable,
+    MonsterRef, MonsterTable, NameTable, SkillRef, SkillTable,
+};
 pub use extra::passivity_cooldown;
 
 /// Where the tables are, inside TCC's own folder (`App.DataPath`).
@@ -17,30 +27,30 @@ pub const FOLDER: &str = "resources/data";
 #[derive(Clone, Debug, Default)]
 pub struct Db {
     pub language: String,
-    pub abnormalities: HashMap<u32, Arc<Abnormality>>,
-    pub items: HashMap<u32, Item>,
-    pub skills: HashMap<Class, BTreeMap<u32, Skill>>,
-    pub monsters: HashMap<(u32, u32), Monster>,
-    pub zones: HashMap<u32, String>,
-    pub worlds: BTreeMap<u32, World>,
-    pub regions: HashMap<u32, String>,
-    pub dungeons: BTreeMap<u32, Dungeon>,
-    pub messages: HashMap<String, SystemMessageData>,
-    pub quests: HashMap<u32, String>,
-    pub guild_quests: HashMap<u32, String>,
-    pub social: HashMap<u32, String>,
-    pub benefits: HashMap<u32, String>,
+    pub abnormalities: AbnormalityTable,
+    pub items: ItemTable,
+    pub skills: SkillTable,
+    pub monsters: MonsterTable,
+    pub zones: NameTable,
+    pub worlds: CowTable<BTreeMap<u32, World>>,
+    pub regions: NameTable,
+    pub dungeons: CowTable<BTreeMap<u32, Dungeon>>,
+    pub messages: MessageTable,
+    pub quests: NameTable,
+    pub guild_quests: NameTable,
+    pub social: NameTable,
+    pub benefits: NameTable,
     /// Achievement id to (name id, name).
-    pub achievements: HashMap<u32, (u32, String)>,
-    pub achievement_grades: HashMap<u32, String>,
+    pub achievements: CowTable<FastHashMap<u32, (u32, String)>>,
+    pub achievement_grades: NameTable,
     /// Item id, then enchant level, to the experience needed.
-    pub item_exp: HashMap<u32, HashMap<i32, i32>>,
+    pub item_exp: CowTable<FastHashMap<u32, FastHashMap<i32, i32>>>,
     /// Name id of an achievement to its id.
-    pub achievement_names: HashMap<u32, u32>,
+    pub achievement_names: CowTable<FastHashMap<u32, u32>>,
     /// Every known game server, in the order of the list.
-    pub servers: Vec<Server>,
+    pub servers: CowTable<Vec<Server>>,
     /// What the player (and the shipped file) changed about monsters, by (zone, template).
-    pub overrides: BTreeMap<(u32, u32), Override>,
+    pub overrides: CowTable<BTreeMap<(u32, u32), Override>>,
     /// Where it was loaded from and where changes are saved; empty for made-up data.
     pub folder: PathBuf,
 }
@@ -73,94 +83,74 @@ impl Dungeon {
 }
 impl Db {
     pub fn shrink_to_fit(&mut self) {
-        self.abnormalities.shrink_to_fit();
-        self.items.shrink_to_fit();
-        for item in self.items.values_mut() {
-            item.name.shrink_to_fit();
-            item.icon.shrink_to_fit();
+        if !self.achievements.is_empty() {
+            self.achievements.shrink_to_fit();
         }
-        self.skills.shrink_to_fit();
-        for skills in self.skills.values_mut() {
-            for skill in skills.values_mut() {
-                skill.name.shrink_to_fit();
-                skill.tooltip.shrink_to_fit();
-                skill.icon.shrink_to_fit();
-                skill.detail.shrink_to_fit();
+        if !self.item_exp.is_empty() {
+            self.item_exp.shrink_to_fit();
+            for inner in self.item_exp.values_mut() {
+                inner.shrink_to_fit();
             }
         }
-        self.monsters.shrink_to_fit();
-        for monster in self.monsters.values_mut() {
-            monster.name.shrink_to_fit();
+        if !self.achievement_names.is_empty() {
+            self.achievement_names.shrink_to_fit();
         }
-        self.zones.shrink_to_fit();
-        self.regions.shrink_to_fit();
-        self.messages.shrink_to_fit();
-        self.quests.shrink_to_fit();
-        self.guild_quests.shrink_to_fit();
-        self.social.shrink_to_fit();
-        self.benefits.shrink_to_fit();
-        self.achievements.shrink_to_fit();
-        self.achievement_grades.shrink_to_fit();
-        self.item_exp.shrink_to_fit();
-        for inner in self.item_exp.values_mut() {
-            inner.shrink_to_fit();
+        if !self.servers.is_empty() {
+            self.servers.shrink_to_fit();
         }
-        self.achievement_names.shrink_to_fit();
-        self.servers.shrink_to_fit();
     }
     pub fn is_loaded(&self) -> bool { !self.language.is_empty() }
-    pub fn abnormality(&self, id: u32) -> Option<&Arc<Abnormality>> { self.abnormalities.get(&id) }
+    pub fn abnormality(&self, id: u32) -> Option<Arc<Abnormality>> { self.abnormalities.get(&id) }
+    pub fn abnormality_ref(&self, id: u32) -> Option<AbnormalityRef<'_>> { self.abnormalities.get_ref(&id) }
     /// The effect of a passive ability as a skill (`TryGetPassivitySkill`).
     pub fn passivity_skill(&self, id: u32) -> Option<Skill> {
-        self.abnormalities.get(&id).map(|effect| Skill::new(id, Class::Common, &effect.name, "", &effect.icon))
+        self.abnormalities.get_ref(&id).map(|effect| Skill::new(id, Class::Common, effect.name, "", effect.icon))
     }
 
-    pub fn item(&self, id: u32) -> Option<&Item> { self.items.get(&id) }
-    pub fn item_name(&self, id: u32) -> &str { self.items.get(&id).map_or("Unknown", |item| &item.name) }
+    pub fn item(&self, id: u32) -> Option<ItemRef<'_>> { self.items.get(&id) }
+    pub fn item_name(&self, id: u32) -> &str { self.items.get(&id).map_or("Unknown", |item| item.name) }
     /// An item with a cooldown, as a skill (`TryGetItemSkill`).
-    pub fn item_skill(&self, id: u32) -> Option<Skill> { self.items.get(&id).map(|item| Skill::new(id, Class::Common, &item.name, "", &item.icon)) }
+    pub fn item_skill(&self, id: u32) -> Option<Skill> { self.items.get(&id).map(|item| Skill::new(id, Class::Common, item.name, "", item.icon)) }
     /// The experience an item needs for its next level; 0 when it doesn't gain any (`GetItemMaxExp`).
     pub fn item_max_exp(&self, id: u32, enchant: i32) -> i32 {
         self.items.get(&id).filter(|item| item.exp_id != 0).and_then(|item| self.item_exp.get(&item.exp_id)?.get(&enchant)).copied().unwrap_or(0)
     }
 
-    pub fn skill(&self, id: u32, class: Class) -> Option<&Skill> { self.skills.get(&class)?.get(&id) }
-    pub fn skill_by_icon(&self, icon: &str, class: Class) -> Option<&Skill> { self.skills.get(&class)?.values().find(|skill| skill.icon == icon) }
+    pub fn skill(&self, id: u32, class: Class) -> Option<SkillRef<'_>> { self.skills.get_skill(class, id) }
+    pub fn skill_by_icon(&self, icon: &str, class: Class) -> Option<SkillRef<'_>> { self.skills.for_class(class).find(|skill| skill.icon == icon) }
     /// The skills to pick from in the skill settings: one per picture, without plain attacks (`SkillsForClass`).
-    pub fn skills_for_class(&self, class: Class, with_common: bool) -> Vec<&Skill> {
-        let (own, common) = (self.skills.get(&class), self.skills.get(&Class::Common).filter(|_| with_common));
+    pub fn skills_for_class(&self, class: Class, with_common: bool) -> Vec<SkillRef<'_>> {
         let mut seen = HashSet::new();
-        own.into_iter().flat_map(|skills| skills.values()).filter(|skill| !extra::is_plain_attack(skill) && seen.insert(&skill.icon))
-            .chain(common.into_iter().flat_map(|skills| skills.values()).filter(|skill| !matches!(skill.detail.as_str(), "mount" | "eventseed"))).collect()
+        let own = self.skills.for_class(class).filter(|skill| !skill.is_plain_attack() && seen.insert(skill.icon));
+        let common = with_common.then(|| self.skills.for_class(Class::Common).filter(|skill| !matches!(skill.detail, "mount" | "eventseed")));
+        own.chain(common.into_iter().flatten()).collect()
     }
     /// The skill, item or passive effect behind a cooldown (`GetSkillFromId`).
     pub fn cooldown_skill(&self, id: u32, class: Class, kind: CooldownType) -> Option<Skill> {
         match kind {
-            CooldownType::Skill => self.skill(id, class).cloned(),
+            CooldownType::Skill => self.skill(id, class).map(|s| s.to_skill()),
             CooldownType::Item => self.item_skill(id),
             CooldownType::Passive => self.passivity_skill(id),
         }
     }
 
     /// Hidden monsters are found too: look at `is_hidden`, or use [`Db::shown_monster`].
-    pub fn monster(&self, template: u32, zone: u32) -> Option<&Monster> { self.monsters.get(&(zone, template)) }
+    pub fn monster(&self, template: u32, zone: u32) -> Option<MonsterRef<'_>> { self.monsters.get(&(zone, template)) }
     /// `TryGetMonster`, which treats monsters the player hid as unknown.
-    pub fn shown_monster(&self, template: u32, zone: u32) -> Option<&Monster> { self.monster(template, zone).filter(|m| !m.is_hidden) }
-    pub fn monster_name(&self, template: u32, zone: u32) -> &str { self.monster(template, zone).map_or("Unknown", |m| &m.name) }
+    pub fn shown_monster(&self, template: u32, zone: u32) -> Option<MonsterRef<'_>> { self.monster(template, zone).filter(|m| !m.is_hidden) }
+    pub fn monster_name(&self, template: u32, zone: u32) -> &str { self.monster(template, zone).map_or("Unknown", |m| m.name) }
     /// `GetMonsterName`: says which one it is when the name is not known.
     pub fn npc_name(&self, template: u32, zone: u32) -> String {
-        self.shown_monster(template, zone).map_or_else(|| format!("Unknown npc ({zone}, {template})"), |m| m.name.clone())
+        self.shown_monster(template, zone).map_or_else(|| format!("Unknown npc ({zone}, {template})"), |m| m.name.to_owned())
     }
     /// `GetBlacklistedMonsters`, sorted by zone and number.
-    pub fn hidden_monsters(&self) -> Vec<&Monster> {
-        let mut hidden: Vec<_> = self.monsters.values().filter(|m| m.is_hidden).collect();
-        hidden.sort_by_key(|m| (m.zone, m.template));
-        hidden
+    pub fn hidden_monsters(&self) -> Vec<MonsterRef<'_>> {
+        self.monsters.hidden()
     }
     /// The name of a hunting zone, from the monster table (`MonsterDatabase.GetZoneName`).
-    pub fn zone_name(&self, zone: u32) -> String { self.zones.get(&zone).cloned().unwrap_or_else(|| format!("Unknown zone ({zone})")) }
+    pub fn zone_name(&self, zone: u32) -> String { self.zones.get(&zone).map_or_else(|| format!("Unknown zone ({zone})"), str::to_owned) }
     /// The name of a region or section by its name number (`RegionsDatabase.GetZoneName`).
-    pub fn region_name(&self, id: u32) -> String { self.regions.get(&id).cloned().unwrap_or_else(|| format!("Unknown ({id})")) }
+    pub fn region_name(&self, id: u32) -> String { self.regions.get(&id).map_or_else(|| format!("Unknown ({id})"), str::to_owned) }
 
     pub fn dungeon(&self, id: u32) -> Option<&Dungeon> { self.dungeons.get(&id) }
     /// `GetDungeonNameOrOpenWorld`.
@@ -210,31 +200,49 @@ pub fn handled_internally(message: &str) -> bool { message == "SMT_FIELD_EVENT_R
 
 /// Put a changed copy of the data in place. Changes to dungeons and to which monsters are bosses or hidden are saved.
 pub fn edit(t: &mut Tcc, change: impl FnOnce(&mut Db)) {
-    let flags: HashMap<_, _> = t.db.monsters.iter().map(|(key, m)| (*key, (m.is_boss, m.is_hidden))).collect();
-    let dungeons = t.db.dungeons.clone();
+    let dungeons_before = t.db.dungeons.clone();
     let db = Arc::make_mut(&mut t.db);
     change(db);
-    let mut changed = false;
-    for (key, monster) in &db.monsters {
-        let Some(&(boss, hidden)) = flags.get(key) else { continue };
-        if (boss, hidden) == (monster.is_boss, monster.is_hidden) { continue; }
-        let entry = db.overrides.entry(*key).or_default();
-        if boss != monster.is_boss { entry.is_boss = Some(monster.is_boss); }
-        if hidden != monster.is_hidden { entry.is_hidden = monster.is_hidden.then_some(true); }
-        if entry.is_boss.is_none() && entry.is_hidden.is_none() { db.overrides.remove(key); }
-        changed = true;
+    if *dungeons_before != *db.dungeons {
+        if let Err(error) = db.save_dungeons() {
+            t.log(format!("Could not save a change of the game's data: {error:#}"));
+        }
     }
-    let results = [if changed { db.save_overrides() } else { Ok(()) }, if dungeons != db.dungeons { db.save_dungeons() } else { Ok(()) }];
-    for error in results.into_iter().filter_map(Result::err) { t.log(format!("Could not save a change of the game's data: {error:#}")); }
+    t.touch_all();
+}
+fn edit_monster_flags(t: &mut Tcc, zone: u32, template: u32, is_boss: Option<bool>, is_hidden: Option<bool>) {
+    let key = (zone, template);
+    let db = Arc::make_mut(&mut t.db);
+    let Some((old_boss, old_hidden, new_boss, new_hidden)) =
+        db.monsters.set_flags(key, is_boss, is_hidden)
+    else {
+        t.touch_all();
+        return;
+    };
+    if (old_boss, old_hidden) != (new_boss, new_hidden) {
+        let entry = db.overrides.entry(key).or_default();
+        if old_boss != new_boss {
+            entry.is_boss = Some(new_boss);
+        }
+        if old_hidden != new_hidden {
+            entry.is_hidden = new_hidden.then_some(true);
+        }
+        if entry.is_boss.is_none() && entry.is_hidden.is_none() {
+            db.overrides.remove(&key);
+        }
+        if let Err(error) = db.save_overrides() {
+            t.log(format!("Could not save a change of the game's data: {error:#}"));
+        }
+    }
     t.touch_all();
 }
 /// Count a monster as a boss or not (`ToggleOverride`).
 pub fn edit_boss(t: &mut Tcc, zone: u32, template: u32, is_boss: bool) {
-    edit(t, |db| if let Some(monster) = db.monsters.get_mut(&(zone, template)) { monster.is_boss = is_boss; });
+    edit_monster_flags(t, zone, template, Some(is_boss), None);
 }
 /// Never show this monster again, or show it after all (`Blacklist`).
 pub fn edit_hidden(t: &mut Tcc, zone: u32, template: u32, is_hidden: bool) {
-    edit(t, |db| if let Some(monster) = db.monsters.get_mut(&(zone, template)) { monster.is_hidden = is_hidden; });
+    edit_monster_flags(t, zone, template, None, Some(is_hidden));
 }
 /// Buffs the player marked as favourites count as special ones. `applied` remembers for which that was done.
 pub(crate) fn apply_favorites(t: &mut Tcc, applied: &mut Vec<u32>) {
@@ -242,11 +250,12 @@ pub(crate) fn apply_favorites(t: &mut Tcc, applied: &mut Vec<u32>) {
     if applied == wanted || !t.db.is_loaded() { return; }
     let (wanted, before) = (wanted.clone(), std::mem::replace(applied, wanted.clone()));
     let db = Arc::make_mut(&mut t.db);
-    let mut turn = |id: &u32, from: AbnormalityType, to: AbnormalityType| {
-        if let Some(effect) = db.abnormalities.get_mut(id).filter(|effect| effect.kind == from) { Arc::make_mut(effect).kind = to; }
-    };
-    for id in before.iter().filter(|id| !wanted.contains(id) && !extra::SPECIAL.contains(id)) { turn(id, AbnormalityType::Special, AbnormalityType::Buff); }
-    for id in &wanted { turn(id, AbnormalityType::Buff, AbnormalityType::Special); }
+    for id in before.iter().filter(|id| !wanted.contains(id) && !extra::SPECIAL.contains(id)) {
+        db.abnormalities.set_kind_if(*id, AbnormalityType::Special, AbnormalityType::Buff);
+    }
+    for id in &wanted {
+        db.abnormalities.set_kind_if(*id, AbnormalityType::Buff, AbnormalityType::Special);
+    }
     t.touch_all();
 }
 

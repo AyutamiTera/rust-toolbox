@@ -99,11 +99,14 @@ fn rear_override(skill: u32) -> Option<f64> {
 /// rear cancel, and one before the last hit would lose that hit. The latter only
 /// counts while last hit protection is on.
 fn block_ready(host: &Host, skill: u32, speed: f64) -> f64 {
+    block_after(host, skill, speed, host.kernel.settings.lancer_hit_protection())
+}
+fn block_after(host: &Host, skill: u32, speed: f64, last_hit: bool) -> f64 {
     if !(speed > 0.) {
         return 0.;
     }
     let hit: f64 = match skill / 10000 {
-        _ if !host.kernel.settings.lancer_hit_protection() => 0.,
+        _ if !last_hit => 0.,
         13 => 900.,
         3 => 2545.,
         _ => 0.,
@@ -126,6 +129,8 @@ const DASH_MS: f64 = 1200.;
 /// A running skill is kept this long past its block for a main skill whose
 /// cooldown is about to end. Chaining from it saves the entry.
 const CHAIN_WAIT: f64 = 150.;
+/// Wallop has to be ready this long before Spring Attack ends to chain from it.
+const CHAIN_MARGIN: f64 = 100.;
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Waiting,
@@ -381,7 +386,7 @@ impl Entry {
                 if host.kernel.library.job() != 1 {
                     return Ok(None);
                 }
-                let w = if let (Some(f), Some(r)) = (f_pl_w, view.flat()) {
+                let w = if let (Some(f), Some(r)) = (f_pl_w, view.flat_header()) {
                     r.read_f64(f).unwrap_or(f64::NAN)
                 } else {
                     let ver = view.version();
@@ -999,17 +1004,28 @@ impl Entry {
         }
         let skill = action.last_stage_skill;
         let elapsed = host.now() as f64 - action.last_stage_time;
-        let limit = if self.choose(host, main / 10000)?.is_some() {
-            block_ready(host, skill, speed).max(elapsed) + CHAIN_WAIT
-        } else {
-            // Without an entry this chain is the only fast way in.
+        let animation = || {
             host.evaluate(|e| {
                 if e.stage_count(skill) == 0 {
                     e.animation_length(skill, 0, speed)
                 } else {
                     e.animation_all(skill, speed, None)
                 }
-            })?
+            })
+        };
+        let limit = if self.choose(host, main / 10000)?.is_some() {
+            // Also without last hit protection: a skill that chains from this one
+            // is worth waiting for, a block would spend another entry on it.
+            let limit = block_after(host, skill, speed, true).max(elapsed) + CHAIN_WAIT;
+            if (skill, main) == (131130, 251000) {
+                // Wallop comes out just as early from Spring Attack itself.
+                limit.max(animation()? - CHAIN_MARGIN)
+            } else {
+                limit
+            }
+        } else {
+            // Without an entry this chain is the only fast way in.
+            animation()?
         };
         Ok(elapsed + cooldown <= limit)
     }

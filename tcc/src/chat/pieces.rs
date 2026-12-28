@@ -109,16 +109,16 @@ impl Builder<'_> {
         let lower = part.to_ascii_lowercase();
         let text = match KINDS.into_iter().find(|kind| lower.contains(kind)).unwrap_or("") {
             "@item" => return self.system_item(part),
-            "@abnormal" => part.split(':').nth(1).and_then(|id| id.trim().parse().ok()).and_then(|id| db.abnormality(id)).map_or_else(|| "Unknown".into(), |a| a.name.clone()),
-            "@guildquest" => named("guildquest", &|id| db.guild_quests.get(&id).cloned()),
+            "@abnormal" => part.split(':').nth(1).and_then(|id| id.trim().parse().ok()).and_then(|id| db.abnormality_ref(id)).map_or_else(|| "Unknown".into(), |a| a.name.to_owned()),
+            "@guildquest" => named("guildquest", &|id| db.guild_quests.get(&id).map(str::to_owned)),
             "@dungeon" => named("dungeon", &|id| db.dungeon(id).map(|d| d.name.clone())),
-            "@accountbenefit" => named("accountbenefit", &|id| db.benefits.get(&id).cloned()),
+            "@accountbenefit" => named("accountbenefit", &|id| db.benefits.get(&id).map(str::to_owned)),
             "@achievementgradeinfo" => {
                 let color = match id("achievementgradeinfo") { Some(104) => "38BDE5", Some(105) => "FF264B", _ => "FCB06F" };
-                return self.text(&named("achievementgradeinfo", &|id| db.achievement_grades.get(&id).cloned()), color);
+                return self.text(&named("achievementgradeinfo", &|id| db.achievement_grades.get(&id).map(str::to_owned)), color);
             }
             "@achievement" => named("achievement", &|id| db.achievement_name(id).map(|name| format!("[{name}]"))),
-            "@quest" => named("quest", &|id| db.quests.get(&id).cloned()),
+            "@quest" => named("quest", &|id| db.quests.get(&id).map(str::to_owned)),
             "@creature" => creature(&db, part).unwrap_or_else(|| markup::value(part, "creature").unwrap_or(part).into()),
             "@rgn" => named("rgn", &|id| Some(db.region_name(id))),
             "@zonename" => named("zonename", &|id| Some(db.zone_name(id))),
@@ -138,7 +138,7 @@ impl Builder<'_> {
         let (id, uid) = (number("item") as u32, number("dbid"));
         let link = if uid != 0 { format!("1#####{id}@{uid}") } else { format!("1#####{id}") };
         let enchant = markup::value(part, "enchantcount").map_or_else(String::new, |count| format!("+{count} "));
-        let (name, grade) = self.t.db.item(id).map_or_else(|| (format!("Unknown item [{id}]"), RareGrade::Common), |item| (item.name.clone(), item.grade));
+        let (name, grade) = self.t.db.item(id).map_or_else(|| (format!("Unknown item [{id}]"), RareGrade::Common), |item| (item.name.to_owned(), item.grade));
         self.add(PieceKind::Link(link), &format!("<{enchant}{name}>"), grade_color(grade));
     }
 
@@ -188,7 +188,7 @@ fn place(db: &Db, link: &str) -> Option<String> {
 /// `@creature:26#5001`: zone and number.
 pub(super) fn creature(db: &Db, link: &str) -> Option<String> {
     let (zone, template) = markup::value(link, "creature")?.split_once('#')?;
-    db.shown_monster(template.trim().parse().ok()?, zone.trim().parse().ok()?).map(|monster| monster.name.clone())
+    db.shown_monster(template.trim().parse().ok()?, zone.trim().parse().ok()?).map(|monster| monster.name.to_owned())
 }
 
 /// A message from a player or from TCC itself.

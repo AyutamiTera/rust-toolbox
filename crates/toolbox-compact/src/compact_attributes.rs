@@ -16,18 +16,72 @@ use serde_json::{Map, Number, Value};
 use std::collections::HashSet;
 use std::{
     collections::HashMap,
-    hash::{Hash, Hasher},
+    hash::{BuildHasherDefault, Hasher},
     sync::{Arc, Mutex},
 };
 pub type Attributes = Arc<Mutex<Map<String, Value>>>;
 
 const NO_NEXT: u32 = u32::MAX;
+const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+
+#[derive(Default)]
+pub(crate) struct FastHasher(u64);
+
+impl FastHasher {
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(FX_K);
+    }
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.mix(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64;
+            self.mix(word);
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let word = u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as u64;
+            self.mix(word);
+            bytes = &bytes[2..];
+        }
+        if let Some(&b) = bytes.first() {
+            self.mix(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(i as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+pub(crate) type FastBuildHasher = BuildHasherDefault<FastHasher>;
+type FastMap<K, V> = HashMap<K, V, FastBuildHasher>;
 
 #[inline]
 fn hash_str(value: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
+    let mut h = FastHasher(value.len() as u64);
+    h.write(value.as_bytes());
+    h.finish()
 }
 
 #[derive(Default)]
@@ -61,10 +115,10 @@ pub struct Atoms {
     big_uints: Vec<u64>,
     floats: Vec<f64>,
     wide_spans: Vec<(usize, usize)>,
-    name_heads: HashMap<u64, u32>,
+    name_heads: FastMap<u64, u32>,
     name_next: Vec<u32>,
     pub texts: StringSlab,
-    text_heads: HashMap<u64, u32>,
+    text_heads: FastMap<u64, u32>,
     text_next: Vec<u32>,
     pub array_cells: Vec<Cell>,
     pub obj_keys: Vec<u32>,
@@ -79,11 +133,11 @@ impl Default for Atoms {
             big_uints: Vec::new(),
             floats: Vec::new(),
             wide_spans: Vec::new(),
-            name_heads: HashMap::new(),
+            name_heads: FastMap::default(),
             name_next: Vec::new(),
             // Index 0 is permanently reserved for the empty string so Cell::truthy() is O(1).
             texts: StringSlab { data: String::new(), ends: vec![0] },
-            text_heads: HashMap::new(),
+            text_heads: FastMap::default(),
             text_next: vec![NO_NEXT],
             array_cells: Vec::new(),
             obj_keys: Vec::new(),
@@ -198,7 +252,7 @@ impl Pool {
     /// buffers once bulk loading finishes.
     pub fn finish_loading(&self) {
         let mut atoms = self.0.lock().unwrap();
-        atoms.text_heads = HashMap::new();
+        atoms.text_heads = FastMap::default();
         atoms.text_next = Vec::new();
         atoms.names.shrink_to_fit();
         atoms.big_ints.shrink_to_fit();
@@ -237,7 +291,8 @@ impl Pool {
     ) -> anyhow::Result<(Archive, Vec<(String, Value)>)> {
         let atoms = self.0.lock().unwrap();
         let mut dedup: Vec<(u32, Cell)> = Vec::with_capacity(rows.len());
-        let mut seen: HashMap<u32, usize> = HashMap::with_capacity(rows.len());
+        let mut seen: FastMap<u32, usize> =
+            HashMap::with_capacity_and_hasher(rows.len(), FastBuildHasher::default());
         for (k, v) in rows {
             if let Some(&idx) = seen.get(&k) {
                 dedup[idx].1 = v;
@@ -252,15 +307,19 @@ impl Pool {
         let mut fallback: Vec<(String, Value)> = Vec::new();
         for (k, cell) in dedup {
             let key_str = atoms.names.get(k);
-            if let Some(id) = key_str
-                .parse::<u32>()
-                .ok()
-                .filter(|n| n.to_string() == key_str)
-            {
-                numeric.push((id, cell));
-            } else {
-                fallback.push((key_str.to_owned(), cell.materialize(&atoms)));
+            let is_canonical = key_str == "0"
+                || (key_str
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| matches!(b, b'1'..=b'9'))
+                    && key_str.bytes().all(|b| b.is_ascii_digit()));
+            if is_canonical {
+                if let Ok(id) = key_str.parse::<u32>() {
+                    numeric.push((id, cell));
+                    continue;
+                }
             }
+            fallback.push((key_str.to_owned(), cell.materialize(&atoms)));
         }
         numeric.sort_unstable_by_key(|&(id, _)| id);
 
@@ -437,17 +496,11 @@ impl Cell {
             }
             CellValue::Object { start, len } => {
                 let (keys, vals) = atoms.obj_slice(start, len);
-                Value::Object(
-                    keys.iter()
-                        .zip(vals.iter())
-                        .map(|(&key, value)| {
-                            (
-                                atoms.names.get(key).to_owned(),
-                                value.materialize(atoms),
-                            )
-                        })
-                        .collect(),
-                )
+                let mut map = Map::with_capacity(len);
+                for (&key, value) in keys.iter().zip(vals.iter()) {
+                    map.insert(atoms.names.get(key).to_owned(), value.materialize(atoms));
+                }
+                Value::Object(map)
             }
         }
     }
@@ -584,8 +637,8 @@ impl indexmap::Equivalent<HotKey> for (&str, &str) {
 pub struct FrozenDocument {
     root: Cell,
     pool: Arc<Pool>,
-    tables: HashMap<u32, u32>,
-    rows: Vec<Option<HashMap<u32, u32>>>,
+    tables: FastMap<u32, u32>,
+    rows: Vec<Option<FastMap<u32, u32>>>,
     hot: indexmap::IndexMap<HotKey, (Arc<Value>, usize)>,
     hot_bytes: usize,
 }
@@ -605,7 +658,7 @@ impl FrozenDocument {
         let mut value = Self {
             root,
             pool,
-            tables: HashMap::new(),
+            tables: FastMap::default(),
             rows: Vec::new(),
             hot: indexmap::IndexMap::new(),
             hot_bytes: 0,
@@ -620,7 +673,7 @@ impl FrozenDocument {
         let mut value = Self {
             root,
             pool,
-            tables: HashMap::new(),
+            tables: FastMap::default(),
             rows: Vec::new(),
             hot: indexmap::IndexMap::new(),
             hot_bytes: 0,
@@ -639,7 +692,8 @@ impl FrozenDocument {
             for (table_name, rows) in extra_tables {
                 // Deduplicate keeping last value per key, preserving overwrite semantics.
                 let mut dedup: Vec<(u32, Cell)> = Vec::with_capacity(rows.len());
-                let mut seen: HashMap<u32, usize> = HashMap::with_capacity(rows.len());
+                let mut seen: FastMap<u32, usize> =
+                    HashMap::with_capacity_and_hasher(rows.len(), FastBuildHasher::default());
                 for (k, v) in rows {
                     if let Some(&idx) = seen.get(&k) {
                         dedup[idx].1 = v;
@@ -673,7 +727,7 @@ impl FrozenDocument {
         let mut doc = Self {
             root,
             pool,
-            tables: HashMap::new(),
+            tables: FastMap::default(),
             rows: Vec::new(),
             hot: indexmap::IndexMap::new(),
             hot_bytes: 0,
@@ -693,7 +747,8 @@ impl FrozenDocument {
                 self.tables.insert(key, index as u32);
                 self.rows.push(if let CellValue::Object { start: rs, len: rl } = value.view(&atoms) {
                     let (row_keys, _) = atoms.obj_slice(rs, rl);
-                    let mut map = HashMap::with_capacity(row_keys.len());
+                    let mut map =
+                        HashMap::with_capacity_and_hasher(row_keys.len(), FastBuildHasher::default());
                     for (i, &row_key) in row_keys.iter().enumerate() {
                         map.insert(row_key, i as u32);
                     }
@@ -855,7 +910,7 @@ impl FrozenDocument {
         let mut heap = self.pool.memory_heap(&mut seen)
             + self.root.heap(&mut seen)
             + crate::metrics::hash_storage::<u32, u32>(self.tables.capacity())
-            + self.rows.capacity() * std::mem::size_of::<Option<HashMap<u32, u32>>>()
+            + self.rows.capacity() * std::mem::size_of::<Option<FastMap<u32, u32>>>()
             + self
                 .rows
                 .iter()
@@ -979,17 +1034,16 @@ pub mod streaming {
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Cell, A::Error> {
             let mut values: Vec<(u32, Cell)> = Vec::new();
-            let mut positions: Option<HashMap<u32, usize>> = None;
+            let mut positions: Option<FastMap<u32, usize>> = None;
             while let Some(name) = map.next_key_seed(Name(self.atoms))? {
                 let value = map.next_value_seed(Seed { atoms: self.atoms })?;
                 if positions.is_none() && values.len() >= 32 {
-                    positions = Some(
-                        values
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (key, _))| (*key, i))
-                            .collect(),
-                    );
+                    let mut idx =
+                        HashMap::with_capacity_and_hasher(values.len() * 2, FastBuildHasher::default());
+                    for (i, (key, _)) in values.iter().enumerate() {
+                        idx.insert(*key, i);
+                    }
+                    positions = Some(idx);
                 }
                 let found = if let Some(index) = &positions {
                     index.get(&name).copied()
@@ -1885,7 +1939,7 @@ impl RowData {
     }
     fn expand(base: SliceSpan, extra: SliceSpan, pool: &Pool) -> Map<String, Value> {
         let atoms = pool.0.lock().unwrap();
-        let mut values = Map::new();
+        let mut values = Map::with_capacity(base.len as usize + extra.len as usize);
         expand_span(base, &atoms, &mut values);
         expand_span(extra, &atoms, &mut values);
         values

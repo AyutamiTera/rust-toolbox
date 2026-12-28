@@ -71,8 +71,8 @@ fn find(t: &Tcc, hidden: bool, text: &str) -> Vec<String> {
     let (text, excluded) = (text.to_lowercase(), &t.settings.user_excluded_sys_msg);
     let matches = |name: &str| t.db.messages.get(name).is_some_and(|message| text.is_empty() || message.template.to_lowercase().contains(&text));
     if hidden { return excluded.iter().filter(|name| matches(name)).cloned().collect(); }
-    let excluded: std::collections::HashSet<&String> = excluded.iter().collect();
-    let mut shown: Vec<_> = t.db.messages.keys().filter(|name| !excluded.contains(name) && matches(name)).cloned().collect();
+    let excluded: std::collections::HashSet<&str> = excluded.iter().map(String::as_str).collect();
+    let mut shown: Vec<String> = t.db.messages.keys().filter(|name| !excluded.contains(*name) && matches(name)).map(str::to_owned).collect();
     shown.sort_unstable();
     shown
 }
@@ -91,7 +91,7 @@ impl Side {
         let draw = move |at: usize, _: &mut Window, cx: &mut App| {
             let Some(name) = rows.get(at) else { return Empty.into_any_element() };
             let tcc = hub::shared(cx);
-            let template = hub::lock(&tcc).db.messages.get(name).map(|message| message.template.clone()).unwrap_or_default();
+            let template = hub::lock(&tcc).db.messages.get(name).map(|message| message.template.to_owned()).unwrap_or_default();
             row(at, name, template, hidden).into_any_element()
         };
         div().id(title).col().flex_1().min_w_0().h_full().rounded(u(5.)).bg(theme::REVAMP_DARKER_BACKGROUND.a(0.7)).border_1().border_color(theme::REVAMP_BORDER)

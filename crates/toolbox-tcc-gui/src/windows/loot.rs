@@ -38,8 +38,8 @@ fn dark() -> Div { div().rounded(u(5.)).bg(theme::REVAMP_DARKER_BACKGROUND.a(0.7
 fn looks(t: &Tcc, id: u32) -> (String, Color, Color, Div) {
     let Some(item) = t.db.item(id) else { return (if id == 0 { "Unknown item".into() } else {
         format!("Item {id}") }, theme::WHITE, theme::REVAMP_BORDER, div()) };
-    (item.name.clone(), theme::grade(item.grade), if item.grade == RareGrade::Common { theme::REVAMP_BORDER } else {
-        theme::grade(item.grade) }, game_icon(&item.icon))
+    (item.name.to_owned(), theme::grade(item.grade), if item.grade == RareGrade::Common { theme::REVAMP_BORDER } else {
+        theme::grade(item.grade) }, game_icon(item.icon))
 }
 fn item_icon(size: f32, edge: Color, picture: Div) -> Div {
     div().relative().flex_none().size(u(size)).border_1().border_color(edge).bg(theme::REVAMP_DARKER_BACKGROUND).child(picture.size_full())

@@ -422,6 +422,15 @@ impl Focusable for Launcher {
         self.focus.clone()
     }
 }
+/// Starts the launcher. It waits for this process to end, then installs what is there and opens the app.
+fn open_after_this(install: &std::path::Path) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(install.join(toolbox_native::updates::LAUNCHER_FILE))
+        .arg("--after")
+        .arg(std::process::id().to_string())
+        .current_dir(install)
+        .spawn()
+}
+
 impl Launcher {
     pub fn new(mut controller: Controller, verification: bool, cx: &mut Context<Self>) -> Self {
         let hidden_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -748,6 +757,29 @@ impl Launcher {
                                             format!("[Shinra] Opening meter: {error:#}"),
                                         );
                                     }
+                                } else if !view.closing && was_connected && !connected_now {
+                                    // Game closed while Toolbox is still running: close fight-bound
+                                    // overlays and reclaim memory once their windows tear down.
+                                    crate::meter_notify::Popup::clear(cx);
+                                    crate::meter_boss::BossWindow::close(cx);
+                                    crate::meter_encounter::EncounterWindow::close(cx);
+                                    let close_meter = view
+                                        .controller
+                                        .lock()
+                                        .unwrap()
+                                        .meter_preferences_shared()
+                                        .is_ok_and(|prefs| {
+                                            !prefs.advanced.always_visible
+                                                && prefs.advanced.invisible_when_no_stats
+                                        });
+                                    if close_meter {
+                                        crate::meter::MeterWindow::close(cx);
+                                    }
+                                    view.reclaim_after_window_close(cx);
+                                }
+                                #[cfg(not(feature = "shinra-preview"))]
+                                if !view.closing && was_connected && !connected_now {
+                                    view.reclaim_after_window_close(cx);
                                 }
                                 if !view.hidden {
                                     cx.notify();
@@ -883,7 +915,67 @@ impl Launcher {
         view.start_updates(verification, cx);
 
         view.sync_tcc();
+        if !verification {
+            // Reclaim cold GPUI/D3D11/font-init pages once the first frames and startup
+            // housekeeping finish so idle startup RAM settles well below its init spike.
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                cx.background_executor()
+                    .spawn(async move {
+                        toolbox_native::reclaim_memory();
+                    })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    view.memory_mib =
+                        tray::current_process_memory().private_working_set_bytes as f64 / 1048576.;
+                    view.last_memory_update = Instant::now();
+                    if !view.hidden {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         view
+    }
+    /// Drops transient launcher caches and schedules an off-UI-thread heap compaction
+    /// and working-set trim once GPUI finishes destroying any recently closed windows.
+    fn release_transient_caches(&mut self) {
+        self.mod_filter_cache = None;
+        self.log_rows_cache = None;
+        self.mod_index.take();
+        self.mod_rows.clear();
+        if !self.search_visible {
+            self.log_matches.clear();
+            self.log_matches.shrink_to_fit();
+        }
+    }
+    fn reclaim_after_window_close(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            // Give GPUI's Win32 message loop time to finish WM_DESTROY / DirectXRenderer drop
+            // and RetainAllImageCache release hooks before compacting and trimming.
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            #[cfg(feature = "shinra-preview")]
+            crate::meter_window::prune_closed();
+            cx.background_executor()
+                .spawn(async move {
+                    toolbox_native::reclaim_memory();
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.memory_mib =
+                    tray::current_process_memory().private_working_set_bytes as f64 / 1048576.;
+                view.last_memory_update = Instant::now();
+                if !view.hidden {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
     /// Opens the settings page a chat command asked for.
     fn open_asked_page(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -963,15 +1055,9 @@ impl Launcher {
         if !self.finish_mod_settings_edit(cx) {
             return;
         }
-        if std::mem::take(&mut self.relaunch) {
-            // The launcher waits for this process to end, then installs.
-            let started = self.update_install.as_ref().map(|install| {
-                std::process::Command::new(install.join(toolbox_native::updates::LAUNCHER_FILE))
-                    .arg("--after")
-                    .arg(std::process::id().to_string())
-                    .current_dir(install)
-                    .spawn()
-            });
+        let restarts = std::mem::take(&mut self.relaunch);
+        if restarts {
+            let started = self.update_install.as_deref().map(open_after_this);
             if let Some(Err(error)) = started {
                 self.update_status = UpdateStatus::Failed(format!("Couldn't restart Rust Toolbox: {error}"));
                 cx.notify();
@@ -979,6 +1065,11 @@ impl Launcher {
             }
         }
         self.closing = true;
+        let verification = self.tray.is_none();
+        if !verification {
+            tray::closes();
+        }
+        let install = self.update_install.clone();
         // Right away: ending the connection can take a moment.
         self.tcc_windows.stop();
         crate::mod_overlays::close(cx);
@@ -998,6 +1089,11 @@ impl Launcher {
                     if let Some(tray) = tray {
                         tray.shutdown();
                     }
+                    if !restarts && !verification && tray::opened_again() {
+                        if let Some(install) = install {
+                            let _ = open_after_this(&install);
+                        }
+                    }
                 })
                 .await;
             let _ = view.update(cx, |_, cx| cx.quit());
@@ -1011,15 +1107,8 @@ impl Launcher {
                 .store(hidden, std::sync::atomic::Ordering::Relaxed);
             if hidden {
                 self.gear.update(cx, |gear, cx| gear.set_running(false, cx));
-                self.mod_filter_cache = None;
-                self.log_rows_cache = None;
-                self.mod_index.take();
-                self.mod_rows.clear();
-                if !self.search_visible {
-                    self.log_matches.clear();
-                    self.log_matches.shrink_to_fit();
-                }
-                toolbox_native::compact_heap();
+                self.release_transient_caches();
+                toolbox_native::reclaim_memory();
             }
             self.controller.lock().unwrap().note(
                 "INFO",
@@ -1110,6 +1199,13 @@ impl Launcher {
                     }
                 } else if was_running && view.state.engine.is_none() {
                     crate::meter::MeterWindow::close(cx);
+                    view.release_transient_caches();
+                    view.reclaim_after_window_close(cx);
+                }
+                #[cfg(not(feature = "shinra-preview"))]
+                if was_running && view.state.engine.is_none() {
+                    view.release_transient_caches();
+                    view.reclaim_after_window_close(cx);
                 }
                 view.logger.update(cx, |panel, cx| {
                     panel.update(view.state.loggers.clone(), cx);
@@ -1194,11 +1290,12 @@ impl Launcher {
         if active {
             self.tcc_windows.stop();
             crate::mod_overlays::close(cx);
+            crate::game_menu::GameMenu::close_open(cx);
         }
         #[cfg(feature = "shinra-preview")]
         if active {
             if let Some(presence) = &mut self.presence {
-                presence.update(None);
+                presence.stop();
             }
         }
         if !active {
@@ -1525,6 +1622,9 @@ impl Launcher {
                 | "achievement-tracker"
                 | "warrior-scythe-counter"
                 | "warrior-edge-ui"
+                | "skill-direction-warrior"
+                | "broker-checker"
+                | "no-more-auras"
                 | "battle-notify"
                 | "pinger.js"
                 | "preset-switch"
@@ -2051,6 +2151,9 @@ mod mod_index_tests {
             "achievement-tracker",
             "warrior-scythe-counter",
             "warrior-edge-ui",
+            "skill-direction-warrior",
+            "broker-checker",
+            "no-more-auras",
             "battle-notify",
             "pinger.js",
             "preset-switch",

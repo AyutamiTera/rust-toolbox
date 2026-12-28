@@ -45,8 +45,14 @@ fn mirror_odd_bytes(bytes: &mut [u8]) {
 }
 
 fn xor_key(bytes: &mut [u8]) {
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte ^= KEY[index % KEY.len()];
+    let mut chunks = bytes.chunks_exact_mut(KEY.len());
+    for chunk in &mut chunks {
+        for (byte, &k) in chunk.iter_mut().zip(KEY) {
+            *byte ^= k;
+        }
+    }
+    for (byte, &k) in chunks.into_remainder().iter_mut().zip(KEY) {
+        *byte ^= k;
     }
 }
 
@@ -56,12 +62,28 @@ pub fn decode(file: &[u8]) -> String {
     shuffle_blocks(&mut bytes);
     mirror_odd_bytes(&mut bytes);
     xor_key(&mut bytes);
-    bytes.into_iter().map(char::from).collect()
+    if bytes.is_ascii() {
+        // SAFETY: ASCII is valid UTF-8 and matches latin1 byte-for-byte.
+        return String::from_utf8(bytes).expect("ASCII is valid UTF-8");
+    }
+    let mut out = String::with_capacity(bytes.len() + bytes.len() / 8);
+    for b in bytes {
+        out.push(char::from(b));
+    }
+    out
 }
 
 /// Map text to file bytes (Node's latin1 encoding keeps the low byte of each character).
 pub fn encode(text: &str) -> Vec<u8> {
-    let mut bytes: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+    let mut bytes: Vec<u8> = if text.is_ascii() {
+        text.as_bytes().to_vec()
+    } else {
+        let mut out = Vec::with_capacity(text.len());
+        for c in text.chars() {
+            out.push(c as u32 as u8);
+        }
+        out
+    };
     xor_key(&mut bytes);
     mirror_odd_bytes(&mut bytes);
     shuffle_blocks(&mut bytes);

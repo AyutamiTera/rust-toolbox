@@ -1,7 +1,17 @@
-//! Reading the tables. They are big, so the largest are read side by side; whatever is missing or
-//! broken is left out and reported, and the rest still works.
-use super::*;
-use std::path::Path;
+//! Reading the tables. They are big, so the largest are streamed line by line into compact
+//! slab-backed tables; whatever is missing or broken is left out and reported, and the rest still works.
+use super::{
+    compact::{
+        AbnormalityBuilder, ItemBuilder, MessageBuilder, MonsterBuilder, SkillBuilder, TextPool,
+    },
+    *,
+};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::{BufRead, BufReader},
+    path::Path,
+};
 
 /// One folder of tables in one language.
 struct Source<'a> { folder: &'a Path, language: &'a str }
@@ -33,13 +43,14 @@ impl Db {
         put!(source.abnormalities() => abnormalities);
         put!(source.items() => items);
         let ((monsters, zones, overrides), found) = source.monsters();
-        (db.monsters, db.zones, db.overrides) = (monsters, zones, overrides);
+        (db.monsters, db.zones, db.overrides) = (monsters, zones, CowTable::new(overrides));
         problems.extend(found);
         put!(source.skills() => skills);
         put!(source.names("quests") => quests);
         put!(source.messages() => messages);
         let ((achievements, achievement_names), found) = source.achievements();
-        (db.achievements, db.achievement_names) = (achievements, achievement_names);
+        (db.achievements, db.achievement_names) =
+            (CowTable::new(achievements), CowTable::new(achievement_names));
         problems.extend(found);
         db.shrink_to_fit();
         (db, problems)
@@ -57,17 +68,68 @@ impl Source<'_> {
         let bytes = std::fs::read(self.folder.join(relative)).map_err(|error| format!("{relative}: {error}"))?;
         Ok(String::from_utf8(bytes).unwrap_or_else(|broken| String::from_utf8_lossy(broken.as_bytes()).into_owned()))
     }
-    /// Go through a table line by line; `row` says `None` for a line it can't use.
+    /// Stream a table line by line without loading the whole file into memory; `row` says `None` for a line it can't use.
     fn rows(&self, relative: &str, separator: char, mut row: impl FnMut(&[&str]) -> Option<()>) -> Vec<String> {
-        let text = match self.read(relative) { Ok(text) => text, Err(problem) => return vec![problem] };
-        let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let (mut broken, mut first) = (0, 0);
-        let mut cells = vec![];
-        for (index, line) in body.lines().enumerate() {
-            if line.trim().is_empty() { continue; }
-            cells.clear();
-            cells.extend(line.split(separator));
-            if row(&cells).is_none() { broken += 1; if broken == 1 { first = index + 1; } }
+        let file = match File::open(self.folder.join(relative)) {
+            Ok(file) => file,
+            Err(error) => return vec![format!("{relative}: {error}")],
+        };
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut raw = Vec::with_capacity(512);
+        let (mut broken, mut first, mut index) = (0usize, 0usize, 0usize);
+        loop {
+            raw.clear();
+            let read = match reader.read_until(b'\n', &mut raw) {
+                Ok(n) => n,
+                Err(error) => return vec![format!("{relative}: {error}")],
+            };
+            if read == 0 {
+                break;
+            }
+            if raw.last() == Some(&b'\n') {
+                raw.pop();
+            }
+            if raw.last() == Some(&b'\r') {
+                raw.pop();
+            }
+            let slice = if index == 0 && raw.starts_with(b"\xef\xbb\xbf") {
+                &raw[3..]
+            } else {
+                &raw[..]
+            };
+            let line: Cow<'_, str> = match std::str::from_utf8(slice) {
+                Ok(s) => Cow::Borrowed(s),
+                Err(_) => String::from_utf8_lossy(slice),
+            };
+            if !line.trim().is_empty() {
+                let mut stack = [""; 24];
+                let mut count = 0usize;
+                let mut overflow: Option<Vec<&str>> = None;
+                for part in line.split(separator) {
+                    if let Some(vec) = &mut overflow {
+                        vec.push(part);
+                    } else if count < stack.len() {
+                        stack[count] = part;
+                        count += 1;
+                    } else {
+                        let mut vec = Vec::with_capacity(32);
+                        vec.extend_from_slice(&stack);
+                        vec.push(part);
+                        overflow = Some(vec);
+                    }
+                }
+                let ok = match &overflow {
+                    Some(vec) => row(vec.as_slice()),
+                    None => row(&stack[..count]),
+                };
+                if ok.is_none() {
+                    broken += 1;
+                    if broken == 1 {
+                        first = index + 1;
+                    }
+                }
+            }
+            index += 1;
         }
         if broken == 0 { vec![] } else { vec![format!("{relative}: {broken} lines can't be read, the first is line {first}")] }
     }
@@ -80,13 +142,19 @@ impl Source<'_> {
     }
 
     /// Tables that are only a number and a name.
-    fn names(&self, table: &str) -> Loaded<HashMap<u32, String>> {
-        let mut all = HashMap::new();
-        let problems = self.table(table, |s| { all.insert(number(s[0])?, (*s.get(1)?).to_owned()); Some(()) });
-        (all, problems)
+    fn names(&self, table: &str) -> Loaded<NameTable> {
+        let mut rows = Vec::new();
+        let mut pool = TextPool::default();
+        let problems = self.table(table, |s| {
+            let id = number(s[0])?;
+            let (off, len) = pool.push(s.get(1)?);
+            rows.push((id, off, len));
+            Some(())
+        });
+        (NameTable::from_rows(rows, pool), problems)
     }
-    fn abnormalities(&self) -> Loaded<HashMap<u32, Arc<Abnormality>>> {
-        let mut all: HashMap<u32, Arc<Abnormality>> = HashMap::new();
+    fn abnormalities(&self) -> Loaded<AbnormalityTable> {
+        let mut builder = AbnormalityBuilder::new();
         let problems = self.table("hotdot", |s| {
             if s.len() < 15 { return None; }
             let id = number(s[0])?;
@@ -94,72 +162,77 @@ impl Source<'_> {
             let kind = AbnormalityType::from_name(s[2])?;
             let is_shield = s[1].contains("Absorb");
             let shield_size = if is_shield { number::<f64>(s[7])? as u32 } else { 0 };
-            // One line for each thing an effect does: the first counts, but a shield or a debuff among them is kept.
-            if let Some(known_arc) = all.get_mut(&id) {
-                if known_arc.is_shield || !is_shield {
-                    if let Some(known) = Arc::get_mut(known_arc) {
-                        if kind == AbnormalityType::Debuff { known.kind = AbnormalityType::Debuff; }
-                        known.is_buff &= is_buff;
-                    }
-                    return Some(());
-                }
-            }
             let is_show = truth(s[14])?;
-            let mut icon = s[13].to_lowercase();
-            icon.shrink_to_fit();
-            let effect = Abnormality {
+            builder.push(
                 id,
-                name: s[8].into(),
-                tooltip: s[11].into(),
-                icon,
+                s[8],
+                s[11],
+                s[13],
                 is_buff,
                 is_show,
-                infinity: s[5] == "0",
+                s[5] == "0",
                 kind,
                 shield_size,
                 is_shield,
-            };
-            all.insert(id, Arc::new(effect));
+            );
             Some(())
         });
-        extra::abnormalities(&mut all);
-        (all, problems)
+        let mut table = builder.finish();
+        extra::abnormalities(&mut table);
+        (table, problems)
     }
-    fn items(&self) -> Loaded<HashMap<u32, Item>> {
-        let mut all = HashMap::new();
+    fn items(&self) -> Loaded<ItemTable> {
+        let mut builder = ItemBuilder::new();
         let problems = self.table("items", |s| {
             // The column with the experience id is gone in newer tables.
             let (exp_id, rest) = if s.len() == 6 { (number(s[3])?, &s[4..]) } else { (0, s.get(3..)?) };
             let id = number(s[0])?;
-            all.insert(id, Item { id, grade: RareGrade::from_i32(number(s[1])?).unwrap_or(RareGrade::Common), name: s[2].into(), exp_id, cooldown: number(rest.first()?)?,
-                icon: rest.get(1)?.to_lowercase() });
+            builder.push(
+                id,
+                RareGrade::from_i32(number(s[1])?).unwrap_or(RareGrade::Common),
+                s[2],
+                exp_id,
+                number(rest.first()?)?,
+                rest.get(1)?,
+            );
             Some(())
         });
-        extra::items(&mut all);
-        (all, problems)
+        extra::items(&mut builder);
+        (builder.finish(), problems)
     }
-    fn skills(&self) -> Loaded<HashMap<Class, BTreeMap<u32, Skill>>> {
-        let mut all: HashMap<Class, BTreeMap<u32, Skill>> = Class::ALL.iter().map(|class| (*class, BTreeMap::new())).collect();
+    fn skills(&self) -> Loaded<SkillTable> {
+        let mut builder = SkillBuilder::new();
         let problems = self.table("skills", |s| {
             if s.len() < 8 { return None; }
             let (id, class) = (number(s[0])?, Class::from_name(s[3])?);
-            all.entry(class).or_default().insert(id, Skill { detail: s[6].to_lowercase(), ..Skill::new(id, class, s[4], "", s[7]) });
+            builder.push(id, class, s[4], s[6], s[7]);
             Some(())
         });
-        (all, problems)
+        (builder.finish(), problems)
     }
-    fn monsters(&self) -> Loaded<(HashMap<(u32, u32), Monster>, HashMap<u32, String>, BTreeMap<(u32, u32), Override>)> {
-        let (mut monsters, mut zones, mut overrides) = (HashMap::new(), HashMap::new(), BTreeMap::new());
+    fn monsters(&self) -> Loaded<(MonsterTable, NameTable, BTreeMap<(u32, u32), Override>)> {
+        let mut builder = MonsterBuilder::new();
+        let mut zone_rows = Vec::new();
+        let mut zone_pool = TextPool::default();
+        let mut overrides = BTreeMap::new();
         let mut problems = self.xml(&self.path("monsters", "xml"), |root| for node in elements(root, "Zone") {
             let (Some(zone), Some(name)) = (attribute(node, "id"), node.attribute("name").filter(|name| !name.is_empty())) else { continue };
-            zones.insert(zone, name.to_owned());
+            let (off, len) = zone_pool.push(name);
+            zone_rows.push((zone, off, len));
             for node in elements(node, "Monster") {
                 let Some(template) = attribute(node, "id") else { continue };
-                monsters.insert((zone, template), Monster { zone, template, name: node.attribute("name").unwrap_or("Unknown").into(), max_hp: attribute(node, "hp").unwrap_or(0),
-                    is_boss: node.attribute("isBoss") == Some("True"), is_hidden: false,
-                    species: attribute(node, "speciesId").and_then(Species::from_i32).unwrap_or(Species::Unknown) });
+                builder.push(
+                    zone,
+                    template,
+                    node.attribute("name").unwrap_or("Unknown"),
+                    attribute(node, "hp").unwrap_or(0),
+                    node.attribute("isBoss") == Some("True"),
+                    false,
+                    attribute(node, "speciesId").and_then(Species::from_i32).unwrap_or(Species::Unknown),
+                );
             }
         });
+        let mut monsters = builder.finish();
         problems.extend(self.xml(update::MONSTER_OVERRIDE, |root| for zone in elements(root, "Zone") {
             for node in elements(zone, "Monster") {
                 let (Some(zone), Some(template)) = (attribute(zone, "id"), attribute(node, "id")) else { continue };
@@ -167,17 +240,13 @@ impl Source<'_> {
                 let entry = Override { is_boss: flag("isBoss"), is_hidden: flag("isHidden"),
                     other: node.attributes().filter(|a| !matches!(a.name(), "id" | "isBoss" | "isHidden")).map(|a| (a.name().into(), a.value().into())).collect() };
                 // Like TCC, only change monsters the language has; the others stay in the file.
-                if let Some(monster) = monsters.get_mut(&(zone, template)) {
-                    monster.is_boss = entry.is_boss.unwrap_or(monster.is_boss);
-                    monster.is_hidden = entry.is_hidden.unwrap_or(monster.is_hidden);
-                    if monster.name.is_empty() { monster.name = node.attribute("name").map_or_else(|| format!("Unknown {zone}.{template}"), str::to_owned); }
-                }
+                monsters.apply_load_override((zone, template), entry.is_boss, entry.is_hidden, node.attribute("name"));
                 overrides.insert((zone, template), entry);
             }
         }));
-        ((monsters, zones, overrides), problems)
+        ((monsters, NameTable::from_rows(zone_rows, zone_pool), overrides), problems)
     }
-    fn map(&self) -> Loaded<BTreeMap<u32, World>> {
+    fn map(&self) -> Loaded<CowTable<BTreeMap<u32, World>>> {
         let mut worlds = BTreeMap::new();
         fn id(node: roxmltree::Node, name: &str) -> u32 { attribute(node, name).unwrap_or(0) }
         fn size(node: roxmltree::Node, name: &str) -> f64 { attribute(node, name).unwrap_or(0.) }
@@ -190,9 +259,9 @@ impl Source<'_> {
             }
             worlds.insert(world.id, world);
         });
-        (worlds, problems)
+        (CowTable::new(worlds), problems)
     }
-    fn dungeons(&self) -> Loaded<BTreeMap<u32, Dungeon>> {
+    fn dungeons(&self) -> Loaded<CowTable<BTreeMap<u32, Dungeon>>> {
         let mut all = BTreeMap::new();
         let mut problems = self.table("dungeons", |s| {
             let id = number(s[0])?;
@@ -217,27 +286,32 @@ impl Source<'_> {
             if let Some(dungeon) = all.get_mut(&number(s.get(2)?)?) { dungeon.icon = (*s.get(3)?).into(); }
             Some(())
         }));
-        (all, problems)
+        (CowTable::new(all), problems)
     }
-    fn item_exp(&self) -> Loaded<HashMap<u32, HashMap<i32, i32>>> {
-        let mut all = HashMap::new();
+    fn item_exp(&self) -> Loaded<CowTable<FastHashMap<u32, FastHashMap<i32, i32>>>> {
+        let mut all = FastHashMap::default();
         let problems = self.xml(&self.path("equip_exp", "xml"), |root| for node in elements(root, "EquipmentExp") {
             let steps = elements(node, "Exp").filter_map(|exp| Some((attribute(exp, "enchantStep")?, attribute(exp, "maxExp")?))).collect();
             if let Some(id) = attribute(node, "id") { all.insert(id, steps); }
         });
-        (all, problems)
+        (CowTable::new(all), problems)
     }
-    fn messages(&self) -> Loaded<HashMap<String, SystemMessageData>> {
-        let mut all = HashMap::new();
+    fn messages(&self) -> Loaded<MessageTable> {
+        let mut builder = MessageBuilder::new();
         let problems = self.table("sys_msg", |s| {
-            all.insert((*s.get(1)?).to_owned(), SystemMessageData { template: extra::message(s[1], s.get(2)?), channel: number(s[0])? });
+            let name = *s.get(1)?;
+            let raw_tpl = *s.get(2)?;
+            let channel = number(s[0])?;
+            let tpl = extra::message_cow(name, raw_tpl);
+            builder.push(name, &tpl, channel);
             Some(())
         });
-        extra::messages(&mut all);
-        (all, problems)
+        let mut table = builder.finish();
+        extra::messages(&mut table);
+        (table, problems)
     }
-    fn achievements(&self) -> Loaded<(HashMap<u32, (u32, String)>, HashMap<u32, u32>)> {
-        let (mut all, mut names) = (HashMap::new(), HashMap::new());
+    fn achievements(&self) -> Loaded<(FastHashMap<u32, (u32, String)>, FastHashMap<u32, u32>)> {
+        let (mut all, mut names) = (FastHashMap::default(), FastHashMap::default());
         let problems = self.table("achievements", |s| {
             let (id, name_id) = (number(s[0])?, number(s.get(1)?)?);
             all.insert(id, (name_id, (*s.get(2)?).to_owned()));
@@ -247,7 +321,7 @@ impl Source<'_> {
         ((all, names), problems)
     }
     /// `servers.txt`: address, region, number and name; servers without a number are only for finding a connection.
-    fn servers(&self) -> Loaded<Vec<Server>> {
+    fn servers(&self) -> Loaded<CowTable<Vec<Server>>> {
         let mut all = vec![];
         let problems = self.rows(update::SERVERS, '\n', |s| {
             let parts: Vec<_> = s[0].splitn(4, ' ').collect();
@@ -255,6 +329,6 @@ impl Source<'_> {
             if !id.is_empty() { all.push(Server { id: number(id)?, name: name.trim().into(), region: region.into() }); }
             Some(())
         });
-        (all, problems)
+        (CowTable::new(all), problems)
     }
 }

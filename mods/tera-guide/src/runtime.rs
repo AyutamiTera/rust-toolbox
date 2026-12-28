@@ -12,11 +12,8 @@ use toolbox_plugin::{
 use anyhow::{bail, Context as _, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Weak},
-};
-use toolbox_plugin::{Dispatch, FieldValue};
+use std::sync::{Arc, Weak};
+use toolbox_plugin::{Dispatch, FastHashMap as HashMap, FastHashSet as HashSet, FieldValue};
 
 #[derive(Clone, Debug)]
 pub(super) enum V {
@@ -167,13 +164,13 @@ impl Default for Context {
             heap: vec![],
             free: vec![],
             global: 0,
-            modules: HashMap::new(),
-            constants: HashMap::new(),
+            modules: HashMap::default(),
+            constants: HashMap::default(),
             rules: V::Undefined,
             last_entity: V::Null,
             core: Default::default(),
-            emitters: HashMap::new(),
-            accessors: HashMap::new(),
+            emitters: HashMap::default(),
+            accessors: HashMap::default(),
             budget: 0,
             allocations_since_collect:0,
             force_collect:false,
@@ -383,7 +380,7 @@ impl Context {
         self.object(values)
     }
     pub fn json(&self, value: &V) -> Value {
-        self.json_inner(value, &mut HashSet::new())
+        self.json_inner(value, &mut HashSet::default())
     }
     fn json_inner(&self, value: &V, seen: &mut HashSet<usize>) -> Value {
         match value {
@@ -1269,13 +1266,17 @@ impl Context {
         ];
         roots.extend(self.modules.values().cloned());
         self.core.roots(&mut roots);
-        let mut marked = HashSet::new();
+        let mut marked = vec![false; self.heap.len()];
         while let Some(value) = roots.pop() {
             match value {
                 V::Ref(id) => {
-                    if !marked.insert(id) {
+                    let Some(slot) = marked.get_mut(id) else {
+                        continue;
+                    };
+                    if *slot {
                         continue;
                     }
+                    *slot = true;
                     if let Some(table) = self.emitters.get(&id) {
                         for list in table.values() {
                             roots.extend(list.iter().cloned());
@@ -1321,10 +1322,10 @@ impl Context {
                 _ => {}
             }
         }
-        self.emitters.retain(|id, _| marked.contains(id));
-        self.accessors.retain(|id, _| marked.contains(id));
+        self.emitters.retain(|&id, _| marked.get(id).copied().unwrap_or(false));
+        self.accessors.retain(|&id, _| marked.get(id).copied().unwrap_or(false));
         for (id, node) in self.heap.iter_mut().enumerate() {
-            if node.is_some() && !marked.contains(&id) {
+            if node.is_some() && !marked[id] {
                 *node = None;
                 self.free.push(id);
             }

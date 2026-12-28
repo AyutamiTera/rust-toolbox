@@ -218,7 +218,7 @@ mod tests {
             let got = net.tables(&tables, language);
             let (db, problems) = Db::load(&tables, language);
             println!("{language}: {got:?}; {} skills, {} items, {} effects, {} monsters, {} dungeons, {} messages; {problems:?}",
-                db.skills.values().map(|class| class.len()).sum::<usize>(), db.items.len(), db.abnormalities.len(), db.monsters.len(), db.dungeons.len(), db.messages.len());
+                db.skills.total_len(), db.items.len(), db.abnormalities.len(), db.monsters.len(), db.dungeons.len(), db.messages.len());
             println!("   second look: {:?}", net.tables(&tables, language));
         }
         let archive = net.get(update::ICON_ARCHIVE_URL, 1 << 30, |_, _| {}).unwrap();

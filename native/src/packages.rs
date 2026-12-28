@@ -373,7 +373,7 @@ impl Packages {
                 self.sessions.lock().unwrap().pending.insert(client, cooked);
             }
         }
-        crate::compact_heap();
+        crate::reclaim_memory();
         lines
     }
 
@@ -448,7 +448,7 @@ impl Packages {
                 effects.restored(error.as_deref(), &mut say(&mut lines, from));
             }
         }
-        crate::compact_heap();
+        crate::reclaim_memory();
         lines
     }
 

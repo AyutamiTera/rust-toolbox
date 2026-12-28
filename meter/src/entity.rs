@@ -1,6 +1,6 @@
 use crate::geometry::{Angle, Position};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use toolbox_core::{FastHashMap, FastHashSet};
 
 pub type EntityId = u64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -94,9 +94,17 @@ impl Entity {
 }
 #[derive(Default)]
 pub struct Entities {
-    values: HashMap<EntityId, Entity>,
+    values: FastHashMap<EntityId, Entity>,
 }
 impl Entities {
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
     pub fn insert(&mut self, entity: Entity) {
         self.values.insert(entity.id, entity);
     }
@@ -121,7 +129,7 @@ impl Entities {
         if current.owner.unwrap_or(0) == 0 { return Some((current.id, None)); }
         let mut short = [0;8];
         let mut count = 0usize;
-        let mut overflow = HashSet::new();
+        let mut overflow = FastHashSet::default();
         loop {
             if count == 64 || short[..count.min(8)].contains(&current.id) || (count >= 8 && !overflow.insert(current.id)) {
                 return None;

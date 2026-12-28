@@ -12,28 +12,6 @@ pub fn passivity_cooldown(id: u32) -> Option<u32> {
     }
 }
 
-/// `SkillsDatabase.IgnoredSkills`: plain attacks and other things nobody wants to watch.
-pub(super) fn is_plain_attack(skill: &Skill) -> bool {
-    let ignored: &[&str] = match skill.class {
-        Class::Archer => &["arrowshot_tex", "webtrap_tex", "focusstance_moveslow_tex"],
-        Class::Berserker => &["comboattack_tex", "weapondefence_tex"],
-        Class::Brawler => &["comboattack01_tex", "comboattack02_tex", "comboattack03_tex", "comboattack04_tex", "smashattack01_tex", "smashattack02_tex",
-            "smashattack03_tex", "smashattack04_tex", "pet_mushroom_tex", "rampage_tex"],
-        Class::Gunner => &["cannonshot_tex", "gatlingshot_tex", "superrocketjump_tex", "command_electricballshot_tex"],
-        Class::Lancer => &["comboattack_tex", "defence_tex", "backstep_tex"],
-        Class::Mystic => &["elementalshot_tex", "mpsupplycharge_tex", "energiesofrestriction_tex", "energiesofquickness_tex", "energiesofwillpower_tex"],
-        Class::Ninja => &["c12_meleecombo"],
-        Class::Priest => &["magicshot_tex", "adventgoddess_tex"],
-        Class::Reaper => &["comboattack2_tex", "shieldattack_tex", "tornadoprison_tex"],
-        Class::Slayer => &["comboattack_tex"],
-        Class::Sorcerer => &["fireball_tex", "tornadoprison_tex", "contractofquickness_tex"],
-        Class::Valkyrie => &["combo_tex"],
-        Class::Warrior => &["comboattack_tex", "twinswordsdefence_tex"],
-        Class::Common | Class::None => &[],
-    };
-    skill.icon.strip_prefix("icon_skills.").is_some_and(|icon| ignored.contains(&icon))
-}
-
 /// Effects that are special without being a favourite.
 pub(super) const SPECIAL: [u32; 3] = [10241024, 30082019, 11042024];
 #[rustfmt::skip]
@@ -46,43 +24,48 @@ const EFFECTS: &[(u32, AbnormalityType, &str, &str, &str)] = &[
     (11042024, AbnormalityType::Special, "icon_status.vault_boy_ab", "Rad-X", "Your resistance to radiation increases by $H_W_GOOD75%$COLOR_END."),
 ];
 /// TCC's own effects, and texts that are wrong in the game's tables.
-pub(super) fn abnormalities(all: &mut HashMap<u32, Arc<Abnormality>>) {
+pub(super) fn abnormalities(all: &mut AbnormalityTable) {
     for &(id, kind, icon, name, tooltip) in EFFECTS {
         all.insert(id, Arc::new(Abnormality { id, name: name.into(), tooltip: tooltip.into(), icon: icon.into(), is_buff: true, is_show: true, infinity: true, kind,
             ..Abnormality::default() }));
     }
-    let mut change = |id: u32, change: &dyn Fn(&mut Abnormality)| if let Some(effect) = all.get_mut(&id) { change(Arc::make_mut(effect)) };
-    change(781066, &|e| e.tooltip = e.tooltip.replace("60", "3"));
-    change(44300011, &|e| e.tooltip = "Increases Physical and Magic Amplification by $H_W_GOOD250$COLOR_END per stack".into());
-    change(44300080, &|e| e.tooltip = e.tooltip.replace("3s", "2s"));
-    change(91100400, &|e| e.tooltip = "Reduces Endurance, Power and Movement Speed by $H_W_BAD4%$COLOR_END$BRReduces Attack Speed by $H_W_BAD3%$COLOR_END".into());
-    change(777034, &|e| e.tooltip = "Boss HP 100%~30%$BR - Increases Physical and Magic Amplification by $H_W_GOOD7k$COLOR_END$BR - Reduces HP by $H_W_BAD3%$COLOR_END per 1s$BR$BRBoss HP 30%~0%$BR - Increases Physical and Magic Amplification by $H_W_GOOD7k$COLOR_END$BR - Reduces HP by $H_W_BAD2%$COLOR_END per 1s$BR - $H_W_BADCannot be cleansed$COLOR_END".into());
+    all.mutate_entry(781066, |e| e.tooltip = e.tooltip.replace("60", "3"));
+    all.mutate_entry(44300011, |e| e.tooltip = "Increases Physical and Magic Amplification by $H_W_GOOD250$COLOR_END per stack".into());
+    all.mutate_entry(44300080, |e| e.tooltip = e.tooltip.replace("3s", "2s"));
+    all.mutate_entry(91100400, |e| e.tooltip = "Reduces Endurance, Power and Movement Speed by $H_W_BAD4%$COLOR_END$BRReduces Attack Speed by $H_W_BAD3%$COLOR_END".into());
+    all.mutate_entry(777034, |e| e.tooltip = "Boss HP 100%~30%$BR - Increases Physical and Magic Amplification by $H_W_GOOD7k$COLOR_END$BR - Reduces HP by $H_W_BAD3%$COLOR_END per 1s$BR$BRBoss HP 30%~0%$BR - Increases Physical and Magic Amplification by $H_W_GOOD7k$COLOR_END$BR - Reduces HP by $H_W_BAD2%$COLOR_END per 1s$BR - $H_W_BADCannot be cleansed$COLOR_END".into());
     // Corrupted Skynest's two, and Menma's one that isn't a buff.
-    for id in [30260001, 30260002] { change(id, &|e| e.is_buff = true); }
-    change(98200379, &|e| e.is_buff = false);
+    for id in [30260001, 30260002] { all.mutate_entry(id, |e| e.is_buff = true); }
+    all.mutate_entry(98200379, |e| e.is_buff = false);
 }
 /// Items whose table entry lacks a cooldown or a name.
-pub(super) fn items(all: &mut HashMap<u32, Item>) {
+pub(super) fn items(all: &mut super::compact::ItemBuilder) {
     for (id, name, grade, cooldown, icon) in [
         (149644, "Harrowhold Rejuvenation Potion", RareGrade::Uncommon, 30, "icon_items.potion1_tex"),
         (139520, "Minify", RareGrade::Common, 3, "icon_items.icon_janggoe_item_tex_minus"),
-    ] { all.insert(id, Item { id, name: name.into(), grade, exp_id: 0, cooldown, icon: icon.into() }); }
+    ] { all.push(id, grade, name, 0, cooldown, icon); }
 }
 
 const WORLD_BOSS: &str = "#fcb7ff";
 const SUPERIOR: &str = "eebe00";
 /// The game's text of a system message, with TCC's colours for world bosses.
-pub(super) fn message(name: &str, text: &str) -> String {
+pub(super) fn message_cow<'a>(name: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
+    let is_wb = matches!(name, "SMT_WORLDSPAWN_NOTIFY_SPAWN" | "SMT_WORLDSPAWN_NOTIFY_DESPAWN");
+    if !is_wb && !text.contains("&#xA") {
+        return std::borrow::Cow::Borrowed(text);
+    }
     let text = text.replace("&#xA", "\n");
-    if !matches!(name, "SMT_WORLDSPAWN_NOTIFY_SPAWN" | "SMT_WORLDSPAWN_NOTIFY_DESPAWN") { return text; }
+    if !is_wb {
+        return std::borrow::Cow::Owned(text);
+    }
     let marked = |what: &str| format!("</font><font color = '{WORLD_BOSS}'>{what}</font><font color = '#cccccc'>");
     let text = text.replace("<font color = '#ff3300'>{npcname}</font>", &marked("{npcname}")).replace("{RegionName}", &marked("{RegionName}"));
-    format!("<font color='#cccccc'>{text}</font>")
+    std::borrow::Cow::Owned(format!("<font color='#cccccc'>{text}</font>"))
 }
 /// Messages the game doesn't have, for things TCC notices by itself (`AddCustom`).
-pub(super) fn messages(all: &mut HashMap<String, SystemMessageData>) {
+pub(super) fn messages(all: &mut MessageTable) {
     for (from, to) in [("SMT_GUILD_MEMBER_LOGON_NO_MESSAGE", "TCC_PARTY_MEMBER_LOGON"), ("SMT_GUILD_MEMBER_LOGOUT", "TCC_PARTY_MEMBER_LOGOUT")] {
-        if let Some(template) = all.get(from).map(|m| m.template.clone()) { all.insert(to.into(), SystemMessageData { template, channel: ChatChannel::GroupAlerts.id() }); }
+        if let Some(template) = all.get(from).map(|m| m.template.to_owned()) { all.insert(to.into(), SystemMessageData { template, channel: ChatChannel::GroupAlerts.id() }); }
     }
     let gray = |text: &str| font(text, "cccccc");
     for (name, crit, source) in [("TCC_DAMAGE_RECEIVED", false, true), ("TCC_DAMAGE_RECEIVED_CRIT", true, true), ("TCC_DAMAGE_RECEIVED_UNKNOWN", false, false),
@@ -92,7 +75,9 @@ pub(super) fn messages(all: &mut HashMap<String, SystemMessageData>) {
         text += &if source { [gray(" damage from "), font("{Source}", ""), gray(".")].concat() } else { gray(" damage.") };
         all.insert(name.into(), SystemMessageData { template: text, channel: ChatChannel::Damage.id() });
     }
-    if let Some(enchant) = all.get_mut("SMT_MAX_ENCHANT_SUCCEED") { enchant.template = font(&enchant.template, "c8c8b6"); }
+    if let Some(enchant) = all.get("SMT_MAX_ENCHANT_SUCCEED").map(|m| m.to_owned_data()) {
+        all.insert("SMT_MAX_ENCHANT_SUCCEED".into(), SystemMessageData { template: font(&enchant.template, "c8c8b6"), channel: enchant.channel });
+    }
     let bomb = [font("{UserName}", "ff5555"), font(" used ", ""), font("{ItemName}", SUPERIOR), font(".", "")].concat();
     all.insert("TCC_MT_USER_THROW_BOMB".into(), SystemMessageData { template: bomb, channel: ChatChannel::Group.id() });
 }

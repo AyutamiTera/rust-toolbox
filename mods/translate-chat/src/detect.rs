@@ -7,10 +7,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     hash::{Hash, Hasher},
     path::Path,
 };
+use toolbox_plugin::FastHashMap as HashMap;
 
 #[derive(Deserialize)]
 struct RawDatabase {
@@ -232,8 +233,8 @@ impl Detector {
         let iso = &constants["iso2"];
 
         let mut languages: Vec<Option<Box<str>>> = Vec::with_capacity(raw_db.trigram.len());
-        let mut lang_ids: HashMap<String, u16> = HashMap::with_capacity(raw_db.trigram.len());
-        let mut grouped: HashMap<Box<str>, Vec<(u16, f64)>> = HashMap::new();
+        let mut lang_ids: HashMap<String, u16> = HashMap::with_capacity_and_hasher(raw_db.trigram.len(), Default::default());
+        let mut grouped: HashMap<Box<str>, Vec<(u16, f64)>> = HashMap::default();
         for (lang_name, table) in raw_db.trigram {
             let lang_id = u16::try_from(languages.len()).context("Too many languages")?;
             let iso_code = iso[lang_name.to_lowercase()].as_str().map(Box::from);
@@ -247,7 +248,7 @@ impl Detector {
         }
         let mut postings: Vec<(u16, f64)> =
             Vec::with_capacity(grouped.values().map(Vec::len).sum());
-        let mut trigrams: HashMap<Box<str>, (u32, u16)> = HashMap::with_capacity(grouped.len());
+        let mut trigrams: HashMap<Box<str>, (u32, u16)> = HashMap::with_capacity_and_hasher(grouped.len(), Default::default());
         for (trigram, list) in grouped {
             let start = u32::try_from(postings.len()).context("Trigram postings limit")?;
             let count = u16::try_from(list.len()).context("Trigram language count limit")?;
@@ -255,7 +256,7 @@ impl Detector {
             trigrams.insert(trigram, (start, count));
         }
 
-        let mut block_ids: HashMap<String, u16> = HashMap::new();
+        let mut block_ids: HashMap<String, u16> = HashMap::default();
         let mut block_langs: Vec<Box<[u16]>> = Vec::new();
         let mut intern_block = |name: &str| -> Result<u16> {
             if let Some(&id) = block_ids.get(name) {

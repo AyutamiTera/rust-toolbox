@@ -297,7 +297,7 @@ pub fn install(
                 return None;
             }
             if let (Some(f_gid), Some(f_skill), Some(reader)) =
-                (f_stage_gid, f_stage_skill, view.flat())
+                (f_stage_gid, f_stage_skill, view.flat_header())
             {
                 let gid = reader.read_u64(f_gid).unwrap_or(0);
                 if !this.model.me.is(gid) {
@@ -348,7 +348,7 @@ pub fn install(
             {
                 return None;
             }
-            if let (Some(f_skill), Some(reader)) = (f_start_skill, view.flat()) {
+            if let (Some(f_skill), Some(reader)) = (f_start_skill, view.flat_header()) {
                 if let Some(skill) = reader.read_skill(f_skill) {
                     this.on_start_skill(skill.id);
                     return None;

@@ -90,7 +90,7 @@ where
         version,
         options(),
         move |dispatch, view, _, _| {
-            if let (Some(f), Some(r)) = (me_field, view.flat()) {
+            if let (Some(f), Some(r)) = (me_field, view.flat_header()) {
                 if !r.read_u64(f).is_some_and(|id| me.is(id)) {
                     return None;
                 }
@@ -136,6 +136,7 @@ pub struct Me {
     game_id: AtomicU64,
     mounted: AtomicBool,
     status_code: AtomicI32,
+    zone_channel: Mutex<Option<Arc<str>>>,
     pub data: Arc<ClientData>,
     pub server_id: Mutex<Value>,
     runtime: Runtime,
@@ -149,6 +150,7 @@ impl Me {
             game_id: AtomicU64::new(0),
             mounted: AtomicBool::new(false),
             status_code: AtomicI32::new(-1),
+            zone_channel: Mutex::new(None),
             data,
             server_id: Mutex::new(Value::Null),
             runtime,
@@ -177,29 +179,42 @@ impl Me {
     pub fn mounted(&self) -> bool {
         self.mounted.load(Ordering::Acquire)
     }
-    pub fn zone_type(&self) -> Option<String> {
+    fn zone_channel_cached(&self) -> Option<Arc<str>> {
+        if let Some(cached) = self.zone_channel.lock().unwrap().as_ref() {
+            return Some(Arc::clone(cached));
+        }
         let zone = self.state.lock().unwrap()["zone"].as_u64()?;
-        self.data.get("continents", zone)?.lock().unwrap()["channelType"]
+        let channel: Arc<str> = self
+            .data
+            .get("continents", zone)?
+            .lock()
+            .unwrap()["channelType"]
             .as_str()
-            .map(str::to_owned)
+            .map(Arc::<str>::from)?;
+        *self.zone_channel.lock().unwrap() = Some(Arc::clone(&channel));
+        Some(channel)
+    }
+    pub fn zone_type(&self) -> Option<String> {
+        self.zone_channel_cached().map(|s| s.to_string())
     }
     pub fn in_open_world(&self) -> bool {
-        self.zone_type()
-            .is_some_and(|zone| matches!(zone.as_str(), "none" | "field" | "channelingZone"))
+        self.zone_channel_cached()
+            .is_some_and(|zone| matches!(&*zone, "none" | "field" | "channelingZone"))
     }
     pub fn in_battleground(&self) -> bool {
-        self.zone_type().as_deref() == Some("battleField")
+        self.zone_channel_cached().as_deref() == Some("battleField")
     }
     pub fn in_dungeon(&self) -> bool {
-        self.zone_type().as_deref() == Some("dungeon")
+        self.zone_channel_cached().as_deref() == Some("dungeon")
     }
     pub fn in_civil_unrest(&self) -> bool {
-        self.zone_type().as_deref() == Some("citywar")
+        self.zone_channel_cached().as_deref() == Some("citywar")
     }
     pub fn reset(&self) {
         self.game_id.store(0, Ordering::Release);
         self.mounted.store(false, Ordering::Release);
         self.status_code.store(-1, Ordering::Release);
+        *self.zone_channel.lock().unwrap() = None;
         *self.state.lock().unwrap() = json!({"gameId":null,"templateId":null,"playerId":null,"name":null,"level":null,"class":null,"race":null,"gender":null,"zone":null,"alive":null,"mountId":null,"mountSkill":null,"status":null});
         if let Some(abnormalities) = self.abnormalities.lock().unwrap().as_mut() {
             abnormalities.clear();
@@ -364,6 +379,7 @@ impl Me {
             move |dispatch, packet| {
                 me.mount(dispatch, Value::Null, Value::Null);
                 if me.change("zone", packet["zone"].clone()).is_some() {
+                    *me.zone_channel.lock().unwrap() = None;
                     me.emit(
                         dispatch,
                         "change_zone",
@@ -484,7 +500,7 @@ impl Me {
                 version,
                 options(),
                 move |dispatch, view, _, _| {
-                    if let (Some(tf), Some(idf), Some(r)) = (target_f, id_f, view.flat()) {
+                    if let (Some(tf), Some(idf), Some(r)) = (target_f, id_f, view.flat_header()) {
                         if !r.read_u64(tf).is_some_and(|gid| me.is(gid)) {
                             return None;
                         }
@@ -926,6 +942,7 @@ impl Inventory {
 
 pub struct Party {
     members: Mutex<Vec<Value>>,
+    has_members: AtomicBool,
     me: Arc<Me>,
     runtime: Runtime,
 }
@@ -933,15 +950,18 @@ impl Party {
     fn new(me: Arc<Me>, runtime: Runtime) -> Arc<Self> {
         Arc::new(Self {
             members: Mutex::new(vec![]),
+            has_members: AtomicBool::new(false),
             me,
             runtime,
         })
     }
     pub fn reset(&self) {
         self.members.lock().unwrap().clear();
+        self.has_members.store(false, Ordering::Release);
     }
+    #[inline]
     pub fn in_party(&self) -> bool {
-        !self.members.lock().unwrap().is_empty()
+        self.has_members.load(Ordering::Acquire)
     }
     pub fn members(&self) -> Vec<Value> {
         self.members.lock().unwrap().clone()
@@ -999,7 +1019,9 @@ impl Party {
                         members.push(json!({"gameId":member["gameId"],"playerId":member["playerId"],"serverId":member["serverId"],"name":member["name"],"class":member["class"]}));
                     }
                 }
+                let non_empty = !members.is_empty();
                 *party.members.lock().unwrap() = members;
+                party.has_members.store(non_empty, Ordering::Release);
                 party.emit_list(dispatch);
                 Ok(())
             },
@@ -1031,6 +1053,9 @@ impl Party {
                             member["serverId"] != packet["serverId"]
                                 || member["playerId"] != packet["playerId"]
                         });
+                        party
+                            .has_members
+                            .store(!members.is_empty(), Ordering::Release);
                         json!({"class":class,"playerId":packet["playerId"],"serverId":packet["serverId"],"name":packet["name"]})
                     };
                     event(
@@ -1062,18 +1087,48 @@ impl Party {
         } else {
             15
         };
-        runtime.hook_parsed_readonly(
+        let layout = dispatch.flat_layout("S_SPAWN_USER", Some(version))?;
+        let sid_f = layout.as_ref().and_then(|l| l.field("serverId"));
+        let pid_f = layout.as_ref().and_then(|l| l.field("playerId"));
+        let gid_f = layout.as_ref().and_then(|l| l.field("gameId"));
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             "S_SPAWN_USER",
             version,
             options(),
-            move |dispatch, packet, _, _| {
+            move |dispatch, view, _, _| {
                 if !party.in_party() {
                     return None;
                 }
-                let packet = fields(packet, &["serverId", "playerId", "gameId"]);
-                let fixed = {
+                let ids = if let (Some(sf), Some(pf), Some(gf), Some(r)) =
+                    (sid_f, pid_f, gid_f, view.flat_header())
+                {
+                    match (r.read_u64(sf), r.read_u64(pf), r.read_u64(gf)) {
+                        (Some(s), Some(p), Some(g)) => Some((s, p, g)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let fixed = if let Some((sid, pid, gid)) = ids {
+                    let mut members = party.members.lock().unwrap();
+                    let mut fixed = false;
+                    for member in members.iter_mut() {
+                        if member["serverId"].as_u64() == Some(sid)
+                            && member["playerId"].as_u64() == Some(pid)
+                            && member["gameId"].as_u64() != Some(gid)
+                        {
+                            member["gameId"] = json!(gid);
+                            fixed = true;
+                        }
+                    }
+                    fixed
+                } else {
+                    let Ok(packet) = view.parsed(dispatch) else {
+                        return None;
+                    };
+                    let packet = fields(packet, &["serverId", "playerId", "gameId"]);
                     let mut members = party.members.lock().unwrap();
                     let mut fixed = false;
                     for member in members.iter_mut() {

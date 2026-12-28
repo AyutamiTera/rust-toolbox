@@ -17,9 +17,9 @@ enum Item {
 /// The numeric ID is already the index key, so its slot requires no Cell.
 #[derive(Default)]
 pub struct ItemRows {
-    rows: IndexMap<u64, Item>,
+    rows: IndexMap<u64, Item, super::FastBuildHasher>,
     cold: Vec<(u64, Span, Option<Span>)>,
-    layouts: IndexSet<Box<[u32]>>,
+    layouts: IndexSet<Box<[u32]>, super::FastBuildHasher>,
     values: Vec<Cell>,
 }
 
@@ -256,16 +256,19 @@ impl ItemRows {
                     || (entry.tooltip.is_some() && base_keys.contains(&tooltip_key));
                 if !overlaps {
                     let offset = u32::try_from(self.values.len()).expect("Item cell limit");
-                    let mut keys = Vec::with_capacity(2);
+                    let mut keys = [0u32; 2];
+                    let mut n = 0usize;
                     if let Some(name) = entry.name {
-                        keys.push(name_key);
+                        keys[n] = name_key;
+                        n += 1;
                         self.values.push(name);
                     }
                     if let Some(tooltip) = entry.tooltip {
-                        keys.push(tooltip_key);
+                        keys[n] = tooltip_key;
+                        n += 1;
                         self.values.push(tooltip);
                     }
-                    let layout = self.layout_id(&keys);
+                    let layout = self.layout_id(&keys[..n]);
                     if let Some(Item::Cold { localized, .. }) = self.rows.get_mut(&entry.id) {
                         *localized = Some(Span { offset, layout });
                     }
@@ -423,7 +426,9 @@ impl ItemRows {
             }
         };
         let atoms = pool.0.lock().unwrap();
-        let mut values = Map::new();
+        let cap = self.layouts[base.layout as usize].len()
+            + localized.map_or(0, |span| self.layouts[span.layout as usize].len());
+        let mut values = Map::with_capacity(cap);
         self.read_span(base, id, &atoms, &mut values);
         if let Some(span) = localized {
             self.read_span(span, id, &atoms, &mut values);
@@ -439,7 +444,7 @@ impl ItemRows {
     /// Keeps only the rows that someone has asked for.
     pub fn drop_cold(&mut self) {
         self.cold = Vec::new();
-        self.layouts = IndexSet::new();
+        self.layouts = IndexSet::default();
         self.values = Vec::new();
     }
 

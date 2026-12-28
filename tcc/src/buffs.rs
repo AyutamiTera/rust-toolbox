@@ -41,7 +41,7 @@ pub fn row(effects: &[AbnormalityDuration]) -> Vec<&AbnormalityDuration> {
 // ---- changing
 /// The player got an effect, or it was renewed (`Player.UpdateAbnormality`). `duration` decides whether it is endless.
 pub fn update(t: &mut Tcc, id: u32, duration: u32, stacks: i32) {
-    let Some(known) = t.db.abnormality(id).cloned() else { return };
+    let Some(known) = t.db.abnormality(id) else { return };
     if !known.can_show() || !t.settings.abnormality_settings.own.can_show(id, t.game.me.class) { return; }
     let endless = duration >= ENDLESS_MS;
     let ab = if known.infinity == endless { known } else { Arc::new(Abnormality { infinity: endless, ..(*known).clone() }) };
@@ -137,22 +137,22 @@ fn set_open(t: &mut Tcc, open: bool) {
 }
 /// Mark an effect as a favourite or not (`MarkAsFavorite`): it gets a golden edge and comes first.
 pub fn toggle_favorite(t: &mut Tcc, id: u32) {
-    if !t.db.abnormality(id).is_some_and(|ab| can_be_favorite(ab)) { return; }
+    if !t.db.abnormality_ref(id).is_some_and(|ab| ab.is_buff && matches!(ab.kind, AbnormalityType::Buff | AbnormalityType::Special)) { return; }
     let on = !t.settings.abnormality_settings.is_favorite(id);
     t.edit_settings(|s| {
         let favorites = &mut s.abnormality_settings.favorites;
         if on { favorites.push(id) } else { favorites.retain(|favorite| *favorite != id) }
     });
     let kind = if on { AbnormalityType::Special } else { AbnormalityType::Buff };
-    db::edit(t, |db| if let Some(ab) = db.abnormalities.get_mut(&id) { Arc::make_mut(ab).kind = kind });
+    db::edit(t, |db| db.abnormalities.set_kind(id, kind));
 }
 pub fn can_be_favorite(ab: &Abnormality) -> bool { ab.is_buff && matches!(ab.kind, AbnormalityType::Buff | AbnormalityType::Special) }
 /// Favourites are drawn as special ones; the tables are fresh after a change of language.
-fn adopt_favorites(t: &mut Tcc) {
+pub(crate) fn adopt_favorites(t: &mut Tcc) {
     let favorites: HashSet<u32> = t.settings.abnormality_settings.favorites.iter().copied()
-        .filter(|id| t.db.abnormality(*id).is_some_and(|ab| ab.kind == AbnormalityType::Buff)).collect();
+        .filter(|id| t.db.abnormality_ref(*id).is_some_and(|ab| ab.kind == AbnormalityType::Buff)).collect();
     if favorites.is_empty() { return; }
-    db::edit(t, |db| for id in favorites { if let Some(ab) = db.abnormalities.get_mut(&id) { Arc::make_mut(ab).kind = AbnormalityType::Special; } });
+    db::edit(t, |db| for id in favorites { db.abnormalities.set_kind(id, AbnormalityType::Special); });
 }
 /// "Configure buffs": the button, the shortcut and the settings open the same window.
 pub fn configure(t: &mut Tcc) { t.ui(UiAction::Show(WindowId::SelfAbnormalConfig)); }

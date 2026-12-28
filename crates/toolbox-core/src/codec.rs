@@ -288,6 +288,8 @@ pub enum FlatFieldKind {
     SkillId32,
     SkillId,
     Customize,
+    StringRef,
+    BytesRef,
 }
 impl FlatFieldKind {
     fn from_compiled(ty: &CompiledFieldType) -> Option<Self> {
@@ -329,6 +331,8 @@ impl FlatFieldKind {
             Self::SkillId32 => CompiledFieldType::SkillId32,
             Self::SkillId => CompiledFieldType::SkillId,
             Self::Customize => CompiledFieldType::Customize,
+            Self::StringRef => CompiledFieldType::String,
+            Self::BytesRef => CompiledFieldType::Bytes,
         }
     }
 }
@@ -346,18 +350,26 @@ pub struct FlatArray {
     subtype_kind: Option<FlatFieldKind>,
 }
 
-/// Precompiled offsets for fixed fields. Pointer-bearing or ambiguous schemas
-/// can always use the ordinary parser. Trailing pure-POD arrays are validated
-/// in-place without allocating; non-trailing arrays require count == 0.
+/// Precompiled offsets for fixed fields, string/bytes refs, and trailing POD arrays.
+/// Stored as compact sorted slices (no HashMap overhead).
 #[derive(Debug)]
 pub struct FlatLayout {
-    fields: HashMap<String, FlatField>,
-    arrays: Vec<(String, FlatArray)>,
-    array_fields: HashMap<(String, String), (FlatArray, FlatField)>,
+    fields: Box<[(Box<str>, FlatField)]>,
+    arrays: Box<[(Box<str>, FlatArray)]>,
+    array_fields: Box<[((Box<str>, Box<str>), (FlatArray, FlatField))]>,
+    strings: Box<[usize]>,
+    bytes_refs: Box<[usize]>,
     end: usize,
 }
 #[derive(Clone, Copy)]
 pub struct FlatReader<'a> {
+    layout: &'a FlatLayout,
+    bytes: &'a [u8],
+}
+/// O(1) header-only reader validated solely against `bytes.len() >= layout.end`.
+/// Allows filtering on fixed-offset POD fields without walking variable arrays/strings.
+#[derive(Clone, Copy)]
+pub struct FlatHeaderReader<'a> {
     layout: &'a FlatLayout,
     bytes: &'a [u8],
 }
@@ -375,16 +387,32 @@ impl FlatLayout {
         Self::compile_fields(fields, *has_padding)
     }
     fn compile_fields(fields: &[(Name, CompiledFieldType)], has_padding: bool) -> Option<Self> {
-        let mut layout = Self {
-            fields: HashMap::new(),
+        struct Builder {
+            fields: Vec<(Box<str>, FlatField)>,
+            arrays: Vec<(Box<str>, FlatArray)>,
+            array_fields: Vec<((Box<str>, Box<str>), (FlatArray, FlatField))>,
+            pending_strings: Vec<(String, usize)>,
+            pending_bytes: Vec<(String, usize)>,
+            strings: Vec<usize>,
+            bytes_refs: Vec<usize>,
+            end: usize,
+            seen_array: bool,
+            seen_var_body: bool,
+        }
+        let mut b = Builder {
+            fields: Vec::with_capacity(fields.len()),
             arrays: Vec::new(),
-            array_fields: HashMap::new(),
+            array_fields: Vec::new(),
+            pending_strings: Vec::new(),
+            pending_bytes: Vec::new(),
+            strings: Vec::new(),
+            bytes_refs: Vec::new(),
             end: if has_padding { 12 } else { 4 },
+            seen_array: false,
+            seen_var_body: false,
         };
-        let mut seen_array = false;
         fn visit(
-            layout: &mut FlatLayout,
-            seen_array: &mut bool,
+            b: &mut Builder,
             fields: &[(Name, CompiledFieldType)],
             prefix: &str,
         ) -> Option<()> {
@@ -397,47 +425,112 @@ impl FlatLayout {
                 };
                 match ty {
                     RefArray => {
-                        if *seen_array {
-                            for (_, arr) in &mut layout.arrays {
+                        if b.seen_var_body {
+                            return None;
+                        }
+                        if b.seen_array {
+                            for (_, arr) in &mut b.arrays {
                                 arr.elem_size = None;
                             }
                         }
-                        layout.arrays.push((
-                            path,
+                        b.arrays.push((
+                            path.into_boxed_str(),
                             FlatArray {
-                                ref_offset: layout.end,
+                                ref_offset: b.end,
                                 elem_size: None,
                                 subtype_kind: None,
                             },
                         ));
-                        layout.end += 4;
+                        b.end += 4;
+                    }
+                    RefString => {
+                        if b.seen_var_body {
+                            return None;
+                        }
+                        if b.seen_array {
+                            for (_, arr) in &mut b.arrays {
+                                arr.elem_size = None;
+                            }
+                        }
+                        b.pending_strings.push((path, b.end));
+                        b.end += 2;
+                    }
+                    RefBytes => {
+                        if b.seen_var_body {
+                            return None;
+                        }
+                        if b.seen_array {
+                            for (_, arr) in &mut b.arrays {
+                                arr.elem_size = None;
+                            }
+                        }
+                        b.pending_bytes.push((path, b.end));
+                        b.end += 4;
+                    }
+                    String => {
+                        let ref_offset = b
+                            .pending_strings
+                            .iter()
+                            .find(|(p, _)| p == &path)
+                            .map(|(_, off)| *off)?;
+                        if b.fields.iter().any(|(k, _)| k.as_ref() == path.as_str()) {
+                            return None;
+                        }
+                        b.fields.push((
+                            path.into_boxed_str(),
+                            FlatField {
+                                offset: ref_offset,
+                                kind: FlatFieldKind::StringRef,
+                            },
+                        ));
+                        b.strings.push(ref_offset);
+                        b.seen_var_body = true;
+                    }
+                    Bytes => {
+                        let ref_offset = b
+                            .pending_bytes
+                            .iter()
+                            .find(|(p, _)| p == &path)
+                            .map(|(_, off)| *off)?;
+                        if b.fields.iter().any(|(k, _)| k.as_ref() == path.as_str()) {
+                            return None;
+                        }
+                        b.fields.push((
+                            path.into_boxed_str(),
+                            FlatField {
+                                offset: ref_offset,
+                                kind: FlatFieldKind::BytesRef,
+                            },
+                        ));
+                        b.bytes_refs.push(ref_offset);
+                        b.seen_var_body = true;
                     }
                     Object(children) => {
-                        visit(layout, seen_array, children, &format!("{path}."))?;
+                        visit(b, children, &format!("{path}."))?;
                     }
                     Array {
                         subtype,
                         fields: sub_fields,
                         ..
                     } => {
-                        let idx = layout.arrays.iter().position(|(p, _)| p == &path)?;
+                        let idx = b.arrays.iter().position(|(p, _)| p.as_ref() == path.as_str())?;
                         let (elem_size, subtype_kind) = if let Some(st) = subtype {
                             (pod_size(st), FlatFieldKind::from_compiled(st))
                         } else {
                             let (sub_refs, sub_interleaved, fixed) = analyze_fields(sub_fields);
                             ((!sub_refs && !sub_interleaved).then_some(fixed), None)
                         };
-                        layout.arrays[idx].1.elem_size = elem_size;
-                        layout.arrays[idx].1.subtype_kind = subtype_kind;
-                        let arr_meta = layout.arrays[idx].1;
+                        b.arrays[idx].1.elem_size = elem_size;
+                        b.arrays[idx].1.subtype_kind = subtype_kind;
+                        let arr_meta = b.arrays[idx].1;
                         if elem_size.is_some() && subtype.is_none() {
                             let mut sub_off = 0usize;
                             for (sub_name, sub_ty) in sub_fields {
                                 if let (Some(sz), Some(kind)) =
                                     (pod_size(sub_ty), FlatFieldKind::from_compiled(sub_ty))
                                 {
-                                    layout.array_fields.insert(
-                                        (path.clone(), sub_name.to_string()),
+                                    b.array_fields.push((
+                                        (path.clone().into_boxed_str(), sub_name.as_ref().into()),
                                         (
                                             arr_meta,
                                             FlatField {
@@ -445,79 +538,112 @@ impl FlatLayout {
                                                 kind,
                                             },
                                         ),
-                                    );
+                                    ));
                                     sub_off += sz;
                                 } else {
                                     break;
                                 }
                             }
                         }
-                        *seen_array = true;
+                        b.seen_array = true;
                     }
-                    RefString | RefBytes | String | Bytes => return None,
                     _ => {
-                        if *seen_array {
-                            for (_, arr) in &mut layout.arrays {
+                        if b.seen_var_body {
+                            return None;
+                        }
+                        if b.seen_array {
+                            for (_, arr) in &mut b.arrays {
                                 arr.elem_size = None;
                             }
                         }
                         let size = pod_size(ty)?;
                         let kind = FlatFieldKind::from_compiled(ty)?;
-                        if layout
-                            .fields
-                            .insert(
-                                path,
-                                FlatField {
-                                    offset: layout.end,
-                                    kind,
-                                },
-                            )
-                            .is_some()
-                        {
+                        if b.fields.iter().any(|(k, _)| k.as_ref() == path.as_str()) {
                             return None;
                         }
-                        layout.end += size;
+                        b.fields.push((
+                            path.into_boxed_str(),
+                            FlatField {
+                                offset: b.end,
+                                kind,
+                            },
+                        ));
+                        b.end += size;
                     }
                 }
             }
             Some(())
         }
-        visit(&mut layout, &mut seen_array, fields, "")?;
-        // Sync updated elem_size into array_fields if a subsequent field invalidated trailing status.
-        for ((arr_path, _), (arr_meta, _)) in &mut layout.array_fields {
-            if let Some((_, actual)) = layout.arrays.iter().find(|(p, _)| p == arr_path) {
+        visit(&mut b, fields, "")?;
+        for ((arr_path, _), (arr_meta, _)) in &mut b.array_fields {
+            if let Some((_, actual)) = b.arrays.iter().find(|(p, _)| p == arr_path) {
                 *arr_meta = *actual;
             }
         }
-        layout.fields.shrink_to_fit();
-        layout.arrays.shrink_to_fit();
-        layout.array_fields.shrink_to_fit();
-        Some(layout)
+        b.fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        b.array_fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Some(Self {
+            fields: b.fields.into_boxed_slice(),
+            arrays: b.arrays.into_boxed_slice(),
+            array_fields: b.array_fields.into_boxed_slice(),
+            strings: b.strings.into_boxed_slice(),
+            bytes_refs: b.bytes_refs.into_boxed_slice(),
+            end: b.end,
+        })
     }
     #[inline]
     pub fn field(&self, name: &str) -> Option<FlatField> {
-        self.fields.get(name).copied()
+        let idx = self
+            .fields
+            .binary_search_by(|(k, _)| k.as_ref().cmp(name))
+            .ok()?;
+        Some(self.fields[idx].1)
     }
     #[inline]
     pub fn array(&self, name: &str) -> Option<FlatArray> {
         self.arrays
             .iter()
-            .find(|(p, _)| p == name)
+            .find(|(p, _)| p.as_ref() == name)
             .map(|(_, a)| *a)
     }
     #[inline]
     pub fn array_field(&self, array: &str, field: &str) -> Option<(FlatArray, FlatField)> {
-        self.array_fields
-            .iter()
-            .find(|((a, f), _)| a == array && f == field)
-            .map(|(_, v)| *v)
+        let idx = self
+            .array_fields
+            .binary_search_by(|((a, f), _)| a.as_ref().cmp(array).then_with(|| f.as_ref().cmp(field)))
+            .ok()?;
+        Some(self.array_fields[idx].1)
+    }
+    #[inline]
+    pub fn header_reader<'a>(&'a self, bytes: &'a [u8]) -> Option<FlatHeaderReader<'a>> {
+        (bytes.len() >= self.end).then_some(FlatHeaderReader {
+            layout: self,
+            bytes,
+        })
     }
     #[inline]
     pub fn reader<'a>(&'a self, bytes: &'a [u8]) -> Option<FlatReader<'a>> {
         if bytes.len() < self.end {
             return None;
         }
-        for (_, arr) in &self.arrays {
+        for &ref_off in self.strings.iter() {
+            let mut cur = u16::from_le_bytes([bytes[ref_off], bytes[ref_off + 1]]) as usize;
+            loop {
+                let pair = bytes.get(cur..cur + 2)?;
+                if pair[0] == 0 && pair[1] == 0 {
+                    break;
+                }
+                cur += 2;
+            }
+        }
+        for &ref_off in self.bytes_refs.iter() {
+            let off = u16::from_le_bytes([bytes[ref_off], bytes[ref_off + 1]]) as usize;
+            let count = u16::from_le_bytes([bytes[ref_off + 2], bytes[ref_off + 3]]) as usize;
+            if off.checked_add(count)? > bytes.len() {
+                return None;
+            }
+        }
+        for (_, arr) in self.arrays.iter() {
             let count =
                 u16::from_le_bytes([bytes[arr.ref_offset], bytes[arr.ref_offset + 1]]) as usize;
             if count == 0 {
@@ -540,16 +666,7 @@ impl FlatLayout {
         })
     }
 }
-impl FlatReader<'_> {
-    #[inline]
-    pub fn get(&self, name: &str) -> Option<FieldValue> {
-        self.read_field(self.layout.field(name)?)
-    }
-    #[inline]
-    pub fn read_field(&self, field: FlatField) -> Option<FieldValue> {
-        let mut pos = field.offset;
-        read_pod(self.bytes, &mut pos, &field.kind.to_compiled()).ok()
-    }
+impl<'a> FlatHeaderReader<'a> {
     #[inline]
     pub fn read_u64(&self, field: FlatField) -> Option<u64> {
         let b = self.bytes;
@@ -662,11 +779,182 @@ impl FlatReader<'_> {
         }
     }
     #[inline]
+    pub fn read_field(&self, field: FlatField) -> Option<FieldValue> {
+        match field.kind {
+            FlatFieldKind::StringRef => Some(FieldValue::String(self.read_string(field)?)),
+            FlatFieldKind::BytesRef => Some(FieldValue::Bytes(self.read_bytes(field)?.to_vec())),
+            _ => {
+                let mut pos = field.offset;
+                read_pod(self.bytes, &mut pos, &field.kind.to_compiled()).ok()
+            }
+        }
+    }
+    #[inline]
+    pub fn read_string(&self, field: FlatField) -> Option<String> {
+        if field.kind != FlatFieldKind::StringRef {
+            return None;
+        }
+        let p = field.offset;
+        let off = u16::from_le_bytes([self.bytes[p], self.bytes[p + 1]]) as usize;
+        read_utf16le_z(self.bytes, off).ok().map(|(s, _)| s)
+    }
+    #[inline]
+    pub fn read_bytes(&self, field: FlatField) -> Option<&'a [u8]> {
+        if field.kind != FlatFieldKind::BytesRef {
+            return None;
+        }
+        let p = field.offset;
+        let off = u16::from_le_bytes([self.bytes[p], self.bytes[p + 1]]) as usize;
+        let count = u16::from_le_bytes([self.bytes[p + 2], self.bytes[p + 3]]) as usize;
+        self.bytes.get(off..off.checked_add(count)?)
+    }
+    #[inline]
+    pub fn u64(&self, name: &str) -> Option<u64> {
+        self.read_u64(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn u32(&self, name: &str) -> Option<u32> {
+        self.read_u32(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn i32(&self, name: &str) -> Option<i32> {
+        self.read_i32(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn i64(&self, name: &str) -> Option<i64> {
+        self.read_i64(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn bool(&self, name: &str) -> Option<bool> {
+        self.read_bool(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn f64(&self, name: &str) -> Option<f64> {
+        self.read_f64(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn vec3(&self, name: &str) -> Option<Vec3> {
+        self.read_vec3(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn skill(&self, name: &str) -> Option<SkillId> {
+        self.read_skill(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn string(&self, name: &str) -> Option<String> {
+        self.read_string(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn bytes_field(&self, name: &str) -> Option<&'a [u8]> {
+        self.read_bytes(self.layout.field(name)?)
+    }
+    #[inline]
     pub fn array_len(&self, array: FlatArray) -> usize {
         u16::from_le_bytes([
             self.bytes[array.ref_offset],
             self.bytes[array.ref_offset + 1],
         ]) as usize
+    }
+}
+impl<'a> FlatReader<'a> {
+    #[inline]
+    fn header(&self) -> FlatHeaderReader<'a> {
+        FlatHeaderReader {
+            layout: self.layout,
+            bytes: self.bytes,
+        }
+    }
+    #[inline]
+    pub fn get(&self, name: &str) -> Option<FieldValue> {
+        self.read_field(self.layout.field(name)?)
+    }
+    #[inline]
+    pub fn read_field(&self, field: FlatField) -> Option<FieldValue> {
+        self.header().read_field(field)
+    }
+    #[inline]
+    pub fn read_string(&self, field: FlatField) -> Option<String> {
+        self.header().read_string(field)
+    }
+    #[inline]
+    pub fn read_bytes(&self, field: FlatField) -> Option<&'a [u8]> {
+        self.header().read_bytes(field)
+    }
+    #[inline]
+    pub fn read_u64(&self, field: FlatField) -> Option<u64> {
+        self.header().read_u64(field)
+    }
+    #[inline]
+    pub fn read_u32(&self, field: FlatField) -> Option<u32> {
+        self.header().read_u32(field)
+    }
+    #[inline]
+    pub fn read_i32(&self, field: FlatField) -> Option<i32> {
+        self.header().read_i32(field)
+    }
+    #[inline]
+    pub fn read_i64(&self, field: FlatField) -> Option<i64> {
+        self.header().read_i64(field)
+    }
+    #[inline]
+    pub fn read_bool(&self, field: FlatField) -> Option<bool> {
+        self.header().read_bool(field)
+    }
+    #[inline]
+    pub fn read_f64(&self, field: FlatField) -> Option<f64> {
+        self.header().read_f64(field)
+    }
+    #[inline]
+    pub fn read_vec3(&self, field: FlatField) -> Option<Vec3> {
+        self.header().read_vec3(field)
+    }
+    #[inline]
+    pub fn read_skill(&self, field: FlatField) -> Option<SkillId> {
+        self.header().read_skill(field)
+    }
+    #[inline]
+    pub fn u64(&self, name: &str) -> Option<u64> {
+        self.header().u64(name)
+    }
+    #[inline]
+    pub fn u32(&self, name: &str) -> Option<u32> {
+        self.header().u32(name)
+    }
+    #[inline]
+    pub fn i32(&self, name: &str) -> Option<i32> {
+        self.header().i32(name)
+    }
+    #[inline]
+    pub fn i64(&self, name: &str) -> Option<i64> {
+        self.header().i64(name)
+    }
+    #[inline]
+    pub fn bool(&self, name: &str) -> Option<bool> {
+        self.header().bool(name)
+    }
+    #[inline]
+    pub fn f64(&self, name: &str) -> Option<f64> {
+        self.header().f64(name)
+    }
+    #[inline]
+    pub fn vec3(&self, name: &str) -> Option<Vec3> {
+        self.header().vec3(name)
+    }
+    #[inline]
+    pub fn skill(&self, name: &str) -> Option<SkillId> {
+        self.header().skill(name)
+    }
+    #[inline]
+    pub fn string(&self, name: &str) -> Option<String> {
+        self.header().string(name)
+    }
+    #[inline]
+    pub fn bytes_field(&self, name: &str) -> Option<&'a [u8]> {
+        self.header().bytes_field(name)
+    }
+    #[inline]
+    pub fn array_len(&self, array: FlatArray) -> usize {
+        self.header().array_len(array)
     }
     #[inline]
     pub fn array_first_vec3(&self, array: FlatArray) -> Option<Vec3> {
@@ -713,8 +1001,8 @@ impl FlatReader<'_> {
 #[derive(Debug, Clone)]
 pub struct CodecPlan {
     ref_slots: usize,
-    steps: Vec<CodecStep>,
-    encode_steps: Vec<EncodeStep>,
+    steps: Box<[CodecStep]>,
+    encode_steps: Box<[EncodeStep]>,
     invalid_interleaved: bool,
 }
 
@@ -739,13 +1027,13 @@ enum CodecStep {
     },
     Object {
         name: Name,
-        steps: Vec<CodecStep>,
+        steps: Box<[CodecStep]>,
     },
     Array {
         name: Name,
         slot: u16,
         subtype: Option<Box<CompiledFieldType>>,
-        steps: Vec<CodecStep>,
+        steps: Box<[CodecStep]>,
     },
     Pod {
         name: Name,
@@ -758,7 +1046,7 @@ struct InterleavedArrayPlan {
     name: Name,
     slot: u16,
     subtype: Option<Box<CompiledFieldType>>,
-    steps: Vec<EncodeStep>,
+    steps: Box<[EncodeStep]>,
     invalid_interleaved: bool,
 }
 
@@ -766,11 +1054,11 @@ struct InterleavedArrayPlan {
 enum EncodeStep {
     RefArray {
         slot: u16,
-        path: Box<[String]>,
+        path: Box<[Box<str>]>,
     },
     RefBytes {
         slot: u16,
-        path: Box<[String]>,
+        path: Box<[Box<str>]>,
     },
     RefString {
         slot: u16,
@@ -785,18 +1073,18 @@ enum EncodeStep {
     },
     Object {
         name: Name,
-        steps: Vec<EncodeStep>,
+        steps: Box<[EncodeStep]>,
         invalid_interleaved: bool,
     },
     Array {
         name: Name,
         slot: u16,
         subtype: Option<Box<CompiledFieldType>>,
-        steps: Vec<EncodeStep>,
+        steps: Box<[EncodeStep]>,
         invalid_interleaved: bool,
     },
     InterleavedGroup {
-        arrays: Vec<InterleavedArrayPlan>,
+        arrays: Box<[InterleavedArrayPlan]>,
     },
     Pod {
         name: Name,
@@ -822,7 +1110,7 @@ fn build_decode_steps(
     fields: &[(Name, CompiledFieldType)],
     prefix: &str,
     slot_map: &mut HashMap<String, u16>,
-) -> Result<Vec<CodecStep>> {
+) -> Result<Box<[CodecStep]>> {
     let mut steps = Vec::with_capacity(fields.len());
     for (name, ty) in fields {
         let step = match ty {
@@ -862,7 +1150,7 @@ fn build_decode_steps(
                     slot,
                     subtype: subtype.clone(),
                     steps: if subtype.is_some() {
-                        Vec::new()
+                        Box::new([])
                     } else {
                         build_decode_steps(sub_fields, &full, slot_map)?
                     },
@@ -875,14 +1163,14 @@ fn build_decode_steps(
         };
         steps.push(step);
     }
-    Ok(steps)
+    Ok(steps.into_boxed_slice())
 }
 
 fn build_encode_steps(
     fields: &[(Name, CompiledFieldType)],
     prefix: &str,
     slot_map: &mut HashMap<String, u16>,
-) -> Result<(Vec<EncodeStep>, bool)> {
+) -> Result<(Box<[EncodeStep]>, bool)> {
     let mut invalid_interleaved = false;
     let mut interleaved_indices: Vec<usize> = Vec::new();
     let mut prev_interleaved: Option<usize> = None;
@@ -921,7 +1209,7 @@ fn build_encode_steps(
                 let slot = assign_ref_slot(slot_map, prefix, iname)?;
                 let full = join_real(prefix, iname);
                 let (sub_steps, sub_invalid) = if subtype.is_some() {
-                    (Vec::new(), false)
+                    (Box::new([]) as Box<[EncodeStep]>, false)
                 } else {
                     build_encode_steps(sub_fields, &full, slot_map)?
                 };
@@ -933,18 +1221,20 @@ fn build_encode_steps(
                     invalid_interleaved: sub_invalid,
                 });
             }
-            steps.push(EncodeStep::InterleavedGroup { arrays });
+            steps.push(EncodeStep::InterleavedGroup {
+                arrays: arrays.into_boxed_slice(),
+            });
             continue;
         }
 
         let step = match ty {
             CompiledFieldType::RefArray => EncodeStep::RefArray {
                 slot: assign_ref_slot(slot_map, prefix, name)?,
-                path: name.split('.').map(str::to_owned).collect(),
+                path: name.split('.').map(Box::<str>::from).collect(),
             },
             CompiledFieldType::RefBytes => EncodeStep::RefBytes {
                 slot: assign_ref_slot(slot_map, prefix, name)?,
-                path: name.split('.').map(str::to_owned).collect(),
+                path: name.split('.').map(Box::<str>::from).collect(),
             },
             CompiledFieldType::RefString => EncodeStep::RefString {
                 slot: assign_ref_slot(slot_map, prefix, name)?,
@@ -974,7 +1264,7 @@ fn build_encode_steps(
                 let slot = assign_ref_slot(slot_map, prefix, name)?;
                 let full = join_real(prefix, name);
                 let (sub_steps, sub_invalid) = if subtype.is_some() {
-                    (Vec::new(), false)
+                    (Box::new([]) as Box<[EncodeStep]>, false)
                 } else {
                     build_encode_steps(sub_fields, &full, slot_map)?
                 };
@@ -993,7 +1283,7 @@ fn build_encode_steps(
         };
         steps.push(step);
     }
-    Ok((steps, invalid_interleaved))
+    Ok((steps.into_boxed_slice(), invalid_interleaved))
 }
 
 fn build_codec_plan(
@@ -1004,8 +1294,8 @@ fn build_codec_plan(
     if !has_refs && !has_interleaved {
         return Ok(CodecPlan {
             ref_slots: 0,
-            steps: Vec::new(),
-            encode_steps: Vec::new(),
+            steps: Box::new([]),
+            encode_steps: Box::new([]),
             invalid_interleaved: false,
         });
     }
@@ -1269,7 +1559,9 @@ fn flatten_group(
     group: &RawAstGroup,
     implicit_meta: bool,
 ) -> Result<Vec<(Name, CompiledFieldType)>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(
+        (if implicit_meta { group.meta.len() } else { 0 }) + group.items.len(),
+    );
     if implicit_meta {
         for (k, node) in &group.meta {
             if let RawAstNode::Scalar(s) = node {
@@ -1283,7 +1575,8 @@ fn flatten_group(
                 out.push((k.as_str().into(), parse_scalar_type(s)?));
             }
             RawAstNode::Group(sub) => {
-                let sub_fields = flatten_group(sub, implicit_meta)?;
+                let mut sub_fields = flatten_group(sub, implicit_meta)?;
+                sub_fields.shrink_to_fit();
                 if sub.group_type == "object" {
                     out.push((k.as_str().into(), CompiledFieldType::Object(sub_fields)));
                 } else if sub.group_type == "array" {
@@ -1291,12 +1584,14 @@ fn flatten_group(
                         Some(st) => Some(Box::new(parse_scalar_type(st)?)),
                         None => None,
                     };
+                    let mut flags = sub.flags.clone();
+                    flags.shrink_to_fit();
                     out.push((
                         k.as_str().into(),
                         CompiledFieldType::Array {
                             subtype,
                             fields: sub_fields,
-                            flags: sub.flags.clone(),
+                            flags,
                         },
                     ));
                 } else {
@@ -1305,6 +1600,7 @@ fn flatten_group(
             }
         }
     }
+    out.shrink_to_fit();
     Ok(out)
 }
 
@@ -1587,12 +1883,26 @@ fn read_utf16le_z(buf: &[u8], pos: usize) -> Result<(String, usize)> {
         ascii &= unit & 0xff80 == 0;
         end += 2;
     }
+    let char_count = (end - pos) / 2;
     let units = buf[pos..end].chunks_exact(2);
     if ascii {
-        let bytes = units.map(|unit| unit[0]).collect();
+        let mut bytes = Vec::with_capacity(char_count);
+        for unit in units {
+            bytes.push(unit[0]);
+        }
         return Ok((String::from_utf8(bytes).expect("ASCII was checked"), end));
     }
-    let words: Vec<_> = units.map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect();
+    if char_count <= 128 {
+        let mut stack = [0u16; 128];
+        for (slot, unit) in stack[..char_count].iter_mut().zip(units) {
+            *slot = u16::from_le_bytes([unit[0], unit[1]]);
+        }
+        return Ok((String::from_utf16_lossy(&stack[..char_count]), end));
+    }
+    let mut words = Vec::with_capacity(char_count);
+    for unit in units {
+        words.push(u16::from_le_bytes([unit[0], unit[1]]));
+    }
     Ok((String::from_utf16_lossy(&words), end))
 }
 
@@ -1881,12 +2191,12 @@ fn write_f64(buf: &mut Vec<u8>, pos: usize, val: f64) {
 #[inline]
 fn lookup_field_path<'a>(
     data: &'a BTreeMap<Name, FieldValue>,
-    path: &[String],
+    path: &[Box<str>],
 ) -> Option<&'a FieldValue> {
     let first = path.first()?;
-    let mut cur = data.get(first.as_str())?;
+    let mut cur = data.get(first.as_ref())?;
     for p in &path[1..] {
-        cur = cur.as_object()?.get(p.as_str())?;
+        cur = cur.as_object()?.get(p.as_ref())?;
     }
     Some(cur)
 }
@@ -2415,16 +2725,19 @@ impl CompiledDefinition {
 
     pub fn write(&self, opcode: u16, data: &BTreeMap<Name, FieldValue>) -> Result<Vec<u8>> {
         let header_len = 4 + if self.has_padding() { 8 } else { 0 };
-        let initial_cap = match self {
+        let (initial_cap, pre_len) = match self {
             CompiledDefinition::Standard {
                 fixed_wire_size,
                 has_refs,
                 ..
-            } => header_len + *fixed_wire_size + if *has_refs { 64 } else { 0 },
-            CompiledDefinition::ChangeEquipPreset1 { .. } => header_len + 64,
+            } => (
+                header_len + *fixed_wire_size + if *has_refs { 64 } else { 0 },
+                header_len + *fixed_wire_size,
+            ),
+            CompiledDefinition::ChangeEquipPreset1 { .. } => (header_len + 64, header_len),
         };
         let mut buf = Vec::with_capacity(initial_cap);
-        buf.resize(header_len, 0);
+        buf.resize(pre_len, 0);
         let mut pos = header_len;
 
         match self {
@@ -2772,8 +3085,8 @@ pub fn parse_system_message(
     if !message.starts_with('@') {
         bail!("Invalid system message \"{}\" (expected @)", message);
     }
-    let spl: Vec<&str> = message.split('\x0b').collect();
-    let head = spl[0];
+    let mut parts = message.split('\x0b');
+    let head = parts.next().unwrap_or("");
     let raw_num: u16 = head[1..]
         .split('?')
         .next()
@@ -2791,10 +3104,8 @@ pub fn parse_system_message(
     };
 
     let mut tokens = BTreeMap::new();
-    let mut i = 2usize;
-    while i < spl.len() {
-        tokens.insert(spl[i - 1].to_string(), spl[i].to_string());
-        i += 2;
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        tokens.insert(k.to_string(), v.to_string());
     }
 
     Ok(ParsedSystemMessage { id, tokens })
@@ -2806,22 +3117,24 @@ pub fn build_system_message(
     tokens: &BTreeMap<String, String>,
     name_to_code: &BTreeMap<String, u16>,
 ) -> Result<String> {
-    let head = if id.starts_with('@') {
-        id.to_string()
+    use std::fmt::Write as _;
+    let extra: usize = tokens.iter().map(|(k, v)| k.len() + v.len() + 2).sum();
+    let mut out = String::with_capacity(id.len().max(8) + extra);
+    if id.starts_with('@') {
+        out.push_str(id);
     } else {
         let code = name_to_code
             .get(id)
             .ok_or_else(|| anyhow!("Unknown system message \"{}\"", id))?;
-        format!("@{}", code)
-    };
-
-    let mut parts = Vec::with_capacity(1 + tokens.len() * 2);
-    parts.push(head);
-    for (k, v) in tokens {
-        parts.push(k.clone());
-        parts.push(v.clone());
+        let _ = write!(&mut out, "@{code}");
     }
-    Ok(parts.join("\x0b"))
+    for (k, v) in tokens {
+        out.push('\x0b');
+        out.push_str(k);
+        out.push('\x0b');
+        out.push_str(v);
+    }
+    Ok(out)
 }
 
 fn angle_to_wire(rad:f64)->i16{let value=rad*MULT_RAD_TO_INT16;if value.is_finite(){value.trunc().rem_euclid(65536.0)as u16 as i16}else{0}}
@@ -2948,5 +3261,41 @@ mod flat_reader_tests {
                 assert!(layout.reader(&bytes[..bytes.len() - 4]).is_none());
             }
         }
+    }
+
+    #[test]
+    fn flat_reader_supports_string_bytes_and_header_reader() {
+        let def = compile_def_str(
+            "uint64 gameId\nuint32 templateId\nvec3 loc\nangle w\nstring name\nstring guildName\nbytes payload\n",
+            false,
+        )
+        .unwrap();
+        let mut msg = BTreeMap::new();
+        msg.insert("gameId".into(), FieldValue::UInt64(0x1234_5678_9abc_def0));
+        msg.insert("name".into(), FieldValue::String("Asura\u{00f1}\u{ac00}".into()));
+        msg.insert("guildName".into(), FieldValue::String(String::new()));
+        msg.insert("payload".into(), FieldValue::Bytes(vec![1, 2, 3, 4, 5]));
+        msg.insert("templateId".into(), FieldValue::UInt32(10101));
+        msg.insert("loc".into(), FieldValue::Vec3(Vec3::new(10.0, -20.5, 300.25)));
+        msg.insert("w".into(), FieldValue::Angle(0.75));
+        let bytes = def.write(300, &msg).unwrap();
+        assert_flat_matches_parse(
+            &def,
+            &bytes,
+            &["gameId", "name", "guildName", "payload", "templateId", "loc", "w"],
+        );
+        let layout = def.flat_layout().expect("expected cached FlatLayout");
+        let hdr = layout.header_reader(&bytes).expect("header_reader");
+        assert_eq!(hdr.u64("gameId"), Some(0x1234_5678_9abc_def0));
+        assert_eq!(hdr.u32("templateId"), Some(10101));
+        assert_eq!(hdr.string("name").as_deref(), Some("Asura\u{00f1}\u{ac00}"));
+        assert_eq!(hdr.string("guildName").as_deref(), Some(""));
+        assert_eq!(hdr.bytes_field("payload"), Some([1u8, 2, 3, 4, 5].as_slice()));
+        // Truncating inside the string data makes reader() return None.
+        assert!(layout.reader(&bytes[..bytes.len() - 1]).is_none());
+
+        // A POD field appearing after a variable string has a dynamic offset and must NOT produce a FlatLayout.
+        let non_flat = compile_def_str("string name\nuint32 afterString\n", false).unwrap();
+        assert!(non_flat.flat_layout().is_none());
     }
 }

@@ -36,26 +36,39 @@ struct Version {
     patch: u32,
     version: u32,
 }
+
+fn shared_versions() -> &'static HashMap<Box<str>, Box<[Version]>> {
+    static VERSIONS: std::sync::OnceLock<HashMap<Box<str>, Box<[Version]>>> =
+        std::sync::OnceLock::new();
+    VERSIONS.get_or_init(|| {
+        let mut parsed: HashMap<Box<str>, Box<[Version]>> =
+            serde_json::from_str(include_str!("../../../native/assets/library-packets.json"))
+                .expect("Compiled library-packets.json is valid");
+        parsed.shrink_to_fit();
+        parsed
+    })
+}
+
 pub struct Packets {
-    versions: HashMap<String, Vec<Version>>,
-    default_versions: HashMap<String, u32>,
+    versions: &'static HashMap<Box<str>, Box<[Version]>>,
+    default_versions: HashMap<&'static str, u32>,
     patch: u32,
 }
 impl Packets {
     pub fn new(patch: u32) -> Result<Self> {
-        let versions: HashMap<String, Vec<Version>> =
-            serde_json::from_str(include_str!("../../../native/assets/library-packets.json"))?;
+        let versions = shared_versions();
         let mut default_versions = HashMap::with_capacity(versions.len());
-        for (name, list) in &versions {
+        for (name, list) in versions {
             if let Some(entry) = list
                 .iter()
                 .filter(|version| patch >= version.patch)
                 .next_back()
                 .or_else(|| list.last())
             {
-                default_versions.insert(name.clone(), entry.version);
+                default_versions.insert(name.as_ref(), entry.version);
             }
         }
+        default_versions.shrink_to_fit();
         Ok(Self {
             versions,
             default_versions,

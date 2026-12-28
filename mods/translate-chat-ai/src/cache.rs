@@ -4,12 +4,13 @@ use anyhow::{Context as _, Result};
 use toolbox_plugin::desktop;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
+use toolbox_plugin::FastHashMap as HashMap;
 
 /// Where a mod folder keeps them.
 pub fn file(modules: &Path) -> PathBuf {

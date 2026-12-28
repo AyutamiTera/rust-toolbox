@@ -15,8 +15,19 @@ const REPEATER: [(&str, &str); 4] = [
     ("repeaterStartSuspended", "Start suspended"),
 ];
 /// The names of `INPUTS` in the dialog.
-const LABELS: [&str; INPUTS.len()] =
-    ["Triggered key", "Skill sub-ID", "Duration (ms)", "Interval (ms)", "Delay (ms)", "Buff ID(s)"];
+const LABELS: [&str; INPUTS.len()] = [
+    "Triggered key",
+    "Skill sub-ID",
+    "Duration (ms)",
+    "Interval (ms)",
+    "Delay (ms)",
+    "Buff ID(s)",
+    "Wait for buff ID",
+    "If on cooldown: skill(s)",
+    "Hit cuts cooldown (ms)",
+    "Edge",
+    "If ready: skill(s)",
+];
 const CLASS_BOX: &str = "macro.class";
 
 pub(super) struct Page {
@@ -131,7 +142,7 @@ impl SettingsWindow {
     }
 
     pub(super) fn macro_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        for key in [CLASS_BOX, ACTION_KEY, "trigger", "kind", "condition"] {
+        for key in [CLASS_BOX, ACTION_KEY, "trigger", "kind", "condition", "edge"] {
             self.focus.entry(key.into()).or_insert_with(|| cx.focus_handle());
         }
         // What had the keyboard is gone now.
@@ -687,7 +698,10 @@ impl SettingsWindow {
     fn action_input(&self, e: &Editor, index: usize, locked: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let off = (index == 1 && e.press)
             || (!e.repeat && matches!(index, 2 | 3))
-            || (index == 5 && e.condition.is_none());
+            || (index == 5 && e.condition.is_none())
+            // Only for a skill that has to be on cooldown.
+            || (index == 8 && e.inputs[7].read(cx).text.trim().is_empty())
+            || (index == 9 && e.edge.is_none());
         let input = &e.inputs[index];
         let text = &input.read(cx).text;
         let focus = input.read(cx).focus.clone();
@@ -698,7 +712,9 @@ impl SettingsWindow {
                 div().h(px(37.)).flex().flex_col().justify_center().child(self.recording_control(cx)).into_any_element()
             } else {
                 let empty = text.is_empty();
-                let label = if empty { "Click to set key".to_owned() } else { preview("macro.toggle", &Value::String(text.clone())) };
+                let skill = e.original["action"]["skill"].as_str().map(str::to_owned).or_else(|| Some(e.original["action"]["skill"].as_u64()?.to_string()));
+                let skill = skill.map(|id| format!("Key of {}", self.class_fields["macro.names"][&id].as_str().unwrap_or(&id)));
+                let label = if empty { skill.unwrap_or_else(|| "Click to set key".to_owned()) } else { preview("macro.toggle", &Value::String(text.clone())) };
                 let input = input.clone();
                 slate::input()
                     .debug_selector(|| "macro-action-key".into())
@@ -774,6 +790,14 @@ impl SettingsWindow {
                             .child(format!("{class} · {skill}")),
                     ),
             )
+            .when(!editor.original.is_null(), |d| {
+                d.child(
+                    slate::button("action-add", Kind::Outline, !locked)
+                        .child(slate::icon("plus", slate::ink(), 15.))
+                        .child("Add Action")
+                        .when(!locked, |b| b.on_click(cx.listener(|view, _, _, cx| view.open_action(None, cx)))),
+                )
+            })
             .child(
                 div()
                     .h(px(34.))
@@ -795,20 +819,18 @@ impl SettingsWindow {
         let line = || div().flex().flex_shrink_0().gap(px(16.));
         let mut form = div().flex().flex_col().flex_shrink_0().gap(px(20.)).when(locked, |d| d.opacity(0.45));
         let actions = self.class_fields[format!("macro.actions.{}", editor.skill)].as_array();
-        if let Some(rows) = actions.filter(|rows| rows.len() > 1) {
+        if let Some(rows) = actions.filter(|rows| rows.len() > 1 || editor.add) {
             let mut tabs = div().flex().flex_wrap().p(px(3.)).gap(px(2.)).rounded(px(20.)).bg(rgb(slate::inset()));
             for (index, action) in rows.iter().enumerate() {
                 let row = action.clone();
                 let tab = slate::segment(SharedString::from(format!("rule-{index}")), action == &editor.original)
                     .child(format!("Action {}", index + 1));
                 tabs = tabs.child(tab.when(!locked, |tab| {
-                    tab.on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(old) = &view.action_editor {
-                            view.action_editor = Some(Editor::new(old.skill.clone(), 0, row.clone(), cx));
-                            cx.notify();
-                        }
-                    }))
+                    tab.on_click(cx.listener(move |view, _, _, cx| view.open_action(Some(row.clone()), cx)))
                 }));
+            }
+            if editor.add {
+                tabs = tabs.child(slate::segment("rule-new", true).child("New Action"));
             }
             form = form.child(div().flex().child(tabs));
         }
@@ -839,6 +861,63 @@ impl SettingsWindow {
             locked,
             cx,
         );
+        let more = editor.more.then(|| {
+            // Only warriors have edge.
+            let edge = (class == "Warrior" || editor.edge.is_some()).then(|| {
+                let choice = self.action_choice(
+                    "Edge condition",
+                    "edge",
+                    &["None", "Only at this edge", "Not at this edge"],
+                    editor.edge.map_or(0, |index| index + 1),
+                    |e, index| e.edge = index.checked_sub(1),
+                    locked,
+                    cx,
+                );
+                [choice, self.action_input(editor, 9, locked, window, cx)]
+            });
+            let hint = "Cooldowns: fill in one, both or none. Wait for buff: the action starts when the buff appears, up to 1 second after the trigger. \
+                Hit cuts cooldown: if the hit of this skill shortens the cooldown of the other one, enter by how much.";
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(20.))
+                .child(
+                    line()
+                        .child(self.action_input(editor, 7, locked, window, cx))
+                        .child(self.action_input(editor, 10, locked, window, cx))
+                        .child(self.action_input(editor, 8, locked, window, cx)),
+                )
+                .child(
+                    line()
+                        .child(self.action_input(editor, 6, locked, window, cx))
+                        .map(|line| match edge {
+                            Some(edge) => line.children(edge),
+                            None => line.child(div().flex_1()).child(div().flex_1()),
+                        }),
+                )
+                .child(div().text_size(px(13.)).line_height(px(19.)).text_color(rgb(slate::muted())).child(hint))
+        });
+        let more_button = div()
+            .debug_selector(|| "action-more".into())
+            .id("action-more")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(slate::rust()))
+            .child(slate::icon(if editor.more { "chevron-up" } else { "chevron-down" }, slate::rust(), 15.))
+            .child("More conditions")
+            .when(!locked, |b| {
+                b.cursor_pointer().tab_index(0).focus_visible(slate::ring).on_click(cx.listener(|view, _, _, cx| {
+                    // This only shows more. It doesn't change the action.
+                    if let Some(editor) = &mut view.action_editor {
+                        editor.more = !editor.more;
+                    }
+                    cx.notify();
+                }))
+            });
         // Only a repeating action can be stopped by the next cast.
         let no_stop = locked || !editor.repeat;
         form = form
@@ -855,6 +934,8 @@ impl SettingsWindow {
                     .child(condition)
                     .child(self.action_input(editor, 5, locked, window, cx)),
             )
+            .child(div().flex().child(more_button))
+            .children(more)
             .child(
                 div()
                     .flex()
@@ -1072,6 +1153,61 @@ mod tests {
         page.close()
     }
     #[test]
+    fn a_skill_can_get_more_actions_with_both_cooldown_conditions() -> anyhow::Result<()> {
+        let mut page = open()?;
+        let count = |page: &mut Page| field(page, "macro.actions.1").as_array().unwrap().len();
+        // The first action of a skill needs no list.
+        page.click("macro.actions.2");
+        assert!(page.shows("macro-dialog") && !page.shows("action-add"));
+        page.click("action-cancel");
+        page.click("macro.actions.1");
+        let first = field(&mut page, "macro.actions.1")[0].clone();
+        // What was typed isn't lost.
+        page.click("delay");
+        page.type_text("7");
+        page.click("action-add");
+        assert!(!page.shows("rule-new"));
+        assert!(look(&mut page, |view, _| view.action_editor.as_ref().unwrap().error.is_some()));
+        page.click("action-cancel");
+        page.click("macro.actions.1");
+        // Looking at a new one saves nothing.
+        page.click("action-add");
+        assert!(page.shows("rule-new") && !page.shows("action-add"));
+        page.click("rule-0");
+        assert!(!page.shows("rule-new"));
+        assert_eq!(count(&mut page), 1);
+        page.click("action-add");
+        page.click("macro-action-key");
+        page.press_key("3");
+        page.press_key("enter");
+        page.click("action-more");
+        page.click("enableIfSkillCooldown");
+        page.type_text("37");
+        page.click("disableIfSkillCooldown");
+        page.type_text("36, 40");
+        page.click("action-save");
+        assert_eq!(page.error(), None);
+        assert!(page.shows("rule-1") && page.shows("action-add") && !page.shows("rule-new"));
+        // Saving again changes the same one.
+        page.click("action-save");
+        assert_eq!(page.error(), None);
+        let rows = field(&mut page, "macro.actions.1");
+        assert_eq!((rows.as_array().unwrap().len(), &rows[0]), (2, &first));
+        let action = &rows[1]["action"];
+        assert_eq!((&action["key"], &action["enableIfSkillCooldown"], &action["disableIfSkillCooldown"]), (&json!("3"), &json!(37), &json!([36, 40])));
+        // A third one, and then the second is still there with both.
+        page.click("action-add");
+        page.click("macro-action-key");
+        page.press_key("4");
+        page.press_key("enter");
+        page.click("action-save");
+        assert_eq!(count(&mut page), 3);
+        page.click("rule-1");
+        let draft = look(&mut page, |view, cx| view.action_editor.as_ref().unwrap().payload(cx));
+        assert_eq!((&draft["enableIfSkillCooldown"], &draft["disableIfSkillCooldown"]), (&json!("37"), &json!("36, 40")));
+        page.close()
+    }
+    #[test]
     fn a_dim_key_cannot_be_pressed() -> anyhow::Result<()> {
         let mut page = open()?;
         // It still shows its key.
@@ -1158,6 +1294,20 @@ mod tests {
         page.type_text("100, 200");
         let now = draft(&mut page).unwrap();
         assert_eq!((&now["condition"], &now["abnormalityId"]), (&json!("disableIfAbnormality"), &json!("100, 200")));
+        // The rarer conditions are folded away. Lancers have no edge.
+        assert!(!page.shows("enableIfSkillCooldown"));
+        page.click("action-more");
+        assert!(!page.shows("edge"));
+        page.click("enableIfSkillCooldown");
+        page.type_text("25");
+        page.click("cooldownCorrector");
+        page.type_text("5000");
+        page.click("waitForAbnormality");
+        page.type_text("201903");
+        let now = draft(&mut page).unwrap();
+        for (name, value) in [("enableIfSkillCooldown", "25"), ("cooldownCorrector", "5000"), ("waitForAbnormality", "201903")] {
+            assert_eq!(now[name], value);
+        }
         // A press beside the dialog doesn't lose this.
         page.click_at(5., 5.);
         assert_eq!(draft(&mut page), Some(now));
@@ -1165,6 +1315,8 @@ mod tests {
         assert_eq!(page.error(), None);
         assert!(look(&mut page, |view, cx| view.action_editor.as_ref().unwrap().is_saved(cx)));
         assert_eq!(field(&mut page, "macro.actions.1")[0]["action"]["key"], "tab");
+        let action = field(&mut page, "macro.actions.1")[0]["action"].clone();
+        assert_eq!((&action["enableIfSkillCooldown"], &action["cooldownCorrector"], &action["waitForAbnormality"]), (&json!(25), &json!(5000), &json!(201903)));
         page.click("action-stop");
         page.click("kind");
         page.press_key("escape");

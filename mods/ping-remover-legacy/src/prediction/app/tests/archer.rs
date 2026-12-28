@@ -2,6 +2,7 @@
 use super::lifecycle::{setup, take};
 use super::*;
 use crate::prediction::skills::evaluate::Evaluate;
+use serde_json::Value;
 
 #[test]
 fn archer_talents_cast_as_fast_as_the_server_says() {
@@ -129,4 +130,113 @@ fn wind_walk_goes_by_the_servers_stamina_cost() {
     assert!(!press(&mut r, 18000));
     server_starts(&mut r, 18070);
     assert!(press(&mut r, 20000));
+}
+
+fn archer() -> Option<(Rig, std::sync::Arc<Graph>)> {
+    let (mut r, graph) = setup(5)?;
+    let module = crate::test_env::reference_path("mods/ping-remover-legacy")?;
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(module.join("skills.json")).unwrap()).unwrap();
+    let table = std::fs::read(module.join("skills/female/elin/Archer.json")).unwrap();
+    r.host.kernel.tables.replace(crate::prediction::skills::table::parse(&table).unwrap(), config["archer"].clone()).unwrap();
+    r.host.runtime.clone().emit(&mut r.dispatch, "prediction.skills.loaded", &serde_json::Value::Null);
+    r.packet("S_ITEMLIST", json!({"gameId": 111, "container": 14, "pocket": 0, "first": true, "more": false, "items": [{"slot": 1, "id": 1}]}), false);
+    r.packet("S_PLAYER_STAT_UPDATE", json!({"attackSpeed": 125, "attackSpeedBonus": 60, "stamina": 1000}), false);
+    r.packet("S_PLAYER_CHANGE_STAMINA", json!({"current": 1000, "max": 1000}), false);
+    r.packet("C_PLAYER_LOCATION", json!({"loc": {"x": 100, "y": 100, "z": 0}, "w": 0, "type": 0}), false);
+    r.dispatch.emitted_packets.clear();
+    Some((r, graph))
+}
+fn cast(r: &mut Rig, name: &str, skill: u32) {
+    let loc = json!({"x": 100, "y": 100, "z": 0});
+    r.packet(name, json!({"skill": skill, "loc": loc, "dest": loc, "w": 0, "moving": false, "continue": false, "targets": [], "endpoints": [loc]}), false);
+}
+fn charge(r: &mut Rig, press: bool) {
+    r.packet("C_PRESS_SKILL", json!({"skill": 31100, "press": press, "loc": {"x": 100, "y": 100, "z": 0}, "w": 0}), false);
+}
+/// Runs one ms at a time and says when each packet for `skill` came out.
+fn watch(r: &mut Rig, from: u64, to: u64) -> Vec<(u64, String, Value)> {
+    let mut seen = Vec::new();
+    for now in from..=to {
+        r.advance(now);
+        seen.extend(take(r).into_iter().map(|(name, event)| (now, name, event)));
+    }
+    seen
+}
+
+/// Waits until the game sees the cast that was pressed at 2000.
+fn shown(r: &mut Rig, skill: u32) -> u64 {
+    (2000..2100).find(|&now| {
+        r.advance(now);
+        take(r).iter().any(|(name, event)| name == "S_ACTION_STAGE" && id(&event["skill"]) == skill)
+    }).expect("the cast starts")
+}
+
+#[test]
+fn a_radiant_arrow_let_go_just_before_the_next_stage_waits_for_it() {
+    for (early, granted) in [(100, 31112), (45, 31112), (28, 31113), (14, 31113), (1, 31113)] {
+        let Some((mut r, _graph)) = archer() else { return };
+        go(&mut r, 2000);
+        charge(&mut r, true);
+        let seen = watch(&mut r, 2000, 3500);
+        let stages: Vec<_> = seen.iter().filter(|(_, name, _)| name == "S_ACTION_STAGE").map(|(at, _, event)| (*at, id(&event["stage"]))).collect();
+        assert_eq!(stages.iter().map(|(_, stage)| *stage).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        let last = stages[3].0 - stages[0].0;
+
+        let Some((mut r, _graph)) = archer() else { return };
+        go(&mut r, 2000);
+        charge(&mut r, true);
+        let up = stages[0].0 + last - early;
+        watch(&mut r, 2000, up);
+        charge(&mut r, false);
+        let seen = watch(&mut r, up, up + 120);
+        let grants: Vec<_> = seen.iter().filter(|(_, name, _)| name == "S_GRANT_SKILL").map(|(at, _, event)| (*at, id(&event["skill"]))).collect();
+        assert_eq!(grants.len(), 1, "{early} ms early: {grants:?}");
+        assert_eq!(grants[0].1, granted, "{early} ms early");
+        // The server hears of it in the same stage that was granted here.
+        let told = seen.iter().find(|(_, name, event)| name == "C_PRESS_SKILL" && event["press"] == false).unwrap().0;
+        assert_eq!(told > stages[0].0 + last, granted == 31113, "{early} ms early, told at {told}");
+        assert!(told <= up + early + 45, "{early} ms early: waited until {told}");
+    }
+}
+
+#[test]
+fn thunderbolt_keeps_the_shorter_cooldown_the_server_gave() {
+    // The server says it a few ms before or after the cast here gets that far.
+    for server_first in [true, false] {
+        let Some((mut r, _graph)) = archer() else { return };
+        go(&mut r, 2000);
+        cast(&mut r, "C_START_SKILL", 290900);
+        let starts = |seen: &[(u64, String, Value)]| seen.iter().filter(|(_, name, _)| name == "S_START_COOLTIME_SKILL").count();
+        let began = shown(&mut r, 290900);
+        let speed = r.host.kernel.core.action_snap().speed_real;
+        let due = began + (1700. / speed) as u64;
+        let at = if server_first { due - 10 } else { due + 10 };
+        let before = watch(&mut r, began, at);
+        assert_eq!(starts(&before), 0, "{before:?}");
+        assert!(r.packet("S_START_COOLTIME_SKILL", json!({"skill": 290900, "cooldown": 7948}), false).is_some());
+        assert!(r.packet("S_DECREASE_COOLTIME_SKILL", json!({"skill": 290900, "cooldown": 5232}), false).is_some());
+        let after = watch(&mut r, at, at + 1500);
+        assert_eq!(starts(&after), 0, "server first: {server_first}, {after:?}");
+        let left = r.host.kernel.core.cooldown_snap(290900, false).unwrap();
+        assert!(left.cooldown <= 5232., "{}", left.cooldown);
+    }
+}
+
+#[test]
+fn nothing_stops_windsong_before_its_buffs() {
+    for wait in [12, 34, 50, 75] {
+        let Some((mut r, _graph)) = archer() else { return };
+        go(&mut r, 2000);
+        cast(&mut r, "C_START_SKILL", 350130);
+        let began = shown(&mut r, 350130);
+        let pressed = began + wait;
+        watch(&mut r, began, pressed);
+        cast(&mut r, "C_START_INSTANCE_SKILL", WIND_WALK);
+        let seen = watch(&mut r, pressed, 2200);
+        let sent = seen.iter().find(|(_, name, _)| name == "C_START_INSTANCE_SKILL").unwrap().0;
+        assert!(sent >= began + 60, "sent after {}", sent - began);
+        assert!(sent <= pressed.max(began + 60) + 25, "sent after {}", sent - began);
+        assert!(seen.iter().any(|(_, name, event)| name == "S_ACTION_STAGE" && id(&event["skill"]) == WIND_WALK));
+    }
 }

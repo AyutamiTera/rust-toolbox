@@ -14,7 +14,7 @@ fn main() {
         .collect();
     files.sort();
     let mut source = String::new();
-    let mut entries = String::from("pub static ICONS: &[(&str, &[u8])] = &[\n");
+    let mut pairs: Vec<(String, String)> = Vec::with_capacity(files.len() * 2);
     for (idx, path) in files.iter().enumerate() {
         let const_name = format!("ICON_RAW_{idx}");
         source.push_str(&format!(
@@ -34,7 +34,7 @@ fn main() {
                     let filename = format!("settings-{}", path.file_name().unwrap().to_string_lossy());
                     if (w - h).abs() < 1e-6 {
                         // Already square: alias the original bytes with zero binary duplication.
-                        entries.push_str(&format!("({filename:?}, {const_name}),\n"));
+                        pairs.push((filename, const_name.clone()));
                     } else {
                         let side = w.max(*h);
                         let square = format!(
@@ -49,18 +49,22 @@ fn main() {
                             svg.replacen(&format!("viewBox=\"{bounds}\""), &square, 1),
                         )
                         .unwrap();
-                        entries.push_str(&format!("({filename:?}, include_bytes!({generated:?})),\n"));
+                        pairs.push((filename, format!("include_bytes!({generated:?})")));
                     }
                 }
             }
         }
-        entries.push_str(&format!(
-            "({:?}, {const_name}),\n",
-            path.file_name().unwrap().to_str().unwrap(),
+        pairs.push((
+            path.file_name().unwrap().to_str().unwrap().to_owned(),
+            const_name,
         ));
     }
-    entries.push_str("];\n");
-    source.push_str(&entries);
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    source.push_str("pub static ICONS: &[(&str, &[u8])] = &[\n");
+    for (name, expr) in pairs {
+        source.push_str(&format!("({name:?}, {expr}),\n"));
+    }
+    source.push_str("];\n");
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("shinra_icons.rs"),
         source,

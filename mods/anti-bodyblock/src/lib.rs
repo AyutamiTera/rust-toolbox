@@ -14,7 +14,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, Name, ParsedHookOutcome,
+    Dispatch, FieldValue, HookOptions, Name,
 };
 
 const ID: &str = "anti-bodyblock";
@@ -113,7 +113,7 @@ fn install(
         )?;
         Ok(Value::Null)
     })?;
-    runtime.hook_parsed(
+    runtime.hook_parsed_readonly(
         owner,
         dispatch,
         "S_PARTY_INFO",
@@ -121,10 +121,10 @@ fn install(
         HookOptions::default(),
         move |_, event, _, _| {
             *cache.lock().unwrap() = event.clone();
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
-    runtime.hook_parsed(
+    runtime.hook_parsed_readonly(
         owner,
         dispatch,
         "S_PARTY_MEMBER_LIST",
@@ -144,7 +144,7 @@ fn install(
                     }
                 }
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     Ok(port)

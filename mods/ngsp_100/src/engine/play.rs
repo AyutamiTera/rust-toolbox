@@ -87,12 +87,21 @@ pub(super) struct Play {
 
 impl Play {
     /// The server's word on a buff counts from here on.
-    pub(super) fn buff(&mut self, id: u32, ended: bool) {
+    pub(super) fn buff(&mut self, id: u32, ended: bool, now: u64, wait: u64) {
         if ended {
             self.lost.remove(&id);
-        } else {
-            self.gained.remove(&id);
+            return;
         }
+        // The answer to a buff that was given here already says nothing new. Any other one is
+        // fresh, so what would have ended the old one later must not end this one.
+        let known = self.gained.remove(&id).is_some_and(|(from, ..)| now <= from + wait);
+        if !known && self.lost.get(&id).is_some_and(|(from, _)| *from > now) {
+            self.lost.remove(&id);
+        }
+    }
+    /// The skill that is played here now: what, its number and its part.
+    pub(super) fn shown_here(&self) -> Option<(u32, u32, usize)> {
+        self.current.filter(|now| now.local).map(|now| (now.skill.id, now.id, now.stage))
     }
     pub(super) fn attack_speed_known(&mut self) {
         self.speed = None;
@@ -251,11 +260,14 @@ impl Ngsp {
         }
     }
 
-    fn lose_later(&self, play: &mut Play, id: u32, delay: u64) {
+    pub(super) fn lose_later(&self, play: &mut Play, id: u32, delay: u64) {
         let from = (self.clock)() + delay;
         play.gained.entry(id).and_modify(|gained| gained.1 = gained.1.min(from));
         // Should the server never take it, it is back after this.
-        play.lost.insert(id, (from, from + self.timeout()));
+        let until = from + self.timeout();
+        // When it is taken twice, the first time counts.
+        let earlier = play.lost.get(&id).filter(|(_, until)| *until > (self.clock)()).map_or(from, |lost| lost.0.min(from));
+        play.lost.insert(id, (earlier, until));
     }
 
     pub(super) fn gain(&self, play: &mut Play, rule: &Value, speed: f64) {
@@ -281,7 +293,11 @@ impl Ngsp {
             let wait = number(&buff["delayTime"]).unwrap_or(0.0) / if truthy(&buff["fixedSpeed"]) { 1.0 } else { speed };
             let from = now + (number(&buff["processTime"]).unwrap_or(0.0) + wait) as u64;
             let lasts = number(buff).or_else(|| number(&buff["duration"])).unwrap_or(0.0) as u64;
-            play.lost.remove(&id);
+            // One that comes later doesn't bring back what is gone until then.
+            match play.lost.get_mut(&id) {
+                Some(lost) if lost.0 < from => lost.1 = lost.1.min(from),
+                _ => { play.lost.remove(&id); }
+            }
             play.gained.insert(id, (from, from + lasts, stacks));
         }
     }
@@ -541,6 +557,9 @@ impl Ngsp {
                 None => return self.leave(target, "left to the server"),
             }
         }
+        if self.guards(job, pressed, target) {
+            return self.refuse(pressed, "it has no chain", out);
+        }
         if self.cooling(session, target.id) {
             return self.refuse(pressed, "cooldown", out);
         }
@@ -581,6 +600,7 @@ impl Ngsp {
         };
         let (retries, pause) = match () {
             () if truthy(&rule["noRetry"]) || matches_effect(&rule["noRetryWithAbnormal"], &buffs) || truthy(&rule["fastCastBlockCalibration"]) => (0, 0),
+            () if self.single_try(job, target) => (0, 0),
             () if truthy(&rule["delayedRetry"]) => DELAYED_RETRIES,
             () => (rule["maxRetryCount"].as_u64().map_or(RETRIES.0, |most| RETRIES.0.min(most as u32)), RETRIES.1),
         };
@@ -891,6 +911,7 @@ impl Ngsp {
         if session.play.ended == Some(id) {
             return P::Silenced;
         }
+        self.compare_chain(session.play.current.filter(|now| now.local).map(|now| now.skill), skill, id);
         let expected = session.play.casts.get(&base(skill.id)).is_some_and(|until| (self.clock)() <= *until);
         let played = self.playing(session) && self.rule(session, skill).is_some();
         let play = &mut session.play;

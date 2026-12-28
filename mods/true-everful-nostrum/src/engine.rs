@@ -1,6 +1,6 @@
 use toolbox_plugin::{
     chat::Chat,
-    game::{GameState, State as GameStateKind},
+    game::GameState,
     game_model::{value, Model},
     js_number::{number, timeout},
     packet,
@@ -194,9 +194,7 @@ impl Nostrum {
         {
             return false;
         }
-        let game = self.game.snapshot();
-        game.state == GameStateKind::Ingame
-            && !game.loading
+        self.game.is_ingame_ready()
             && truthy(&me.snapshot()["alive"])
             && !me.mounted()
             && !me.in_battleground()

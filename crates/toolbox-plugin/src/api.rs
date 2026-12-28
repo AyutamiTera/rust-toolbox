@@ -12,8 +12,14 @@ use std::{
     time::Instant,
 };
 pub use toolbox_core::{
-    codec::{Customize, FieldValue, FlatArray, FlatField, FlatLayout, FlatReader, Name, ParsedSystemMessage, SkillId, Vec3},
-    hooks::{CowHookOutcome, EventMetadata, HookFilter, HookOptions, ParsedHookOutcome, RawHookOutcome},
+    codec::{
+        Customize, FieldValue, FlatArray, FlatField, FlatHeaderReader, FlatLayout, FlatReader,
+        Name, ParsedSystemMessage, SkillId, Vec3,
+    },
+    dispatch::{FastHashMap, FastHashSet, FastIntBuildHasher},
+    hooks::{
+        CowHookOutcome, EventMetadata, HookFilter, HookOptions, ParsedHookOutcome, RawHookOutcome,
+    },
 };
 
 /// A message of the game, taken apart.
@@ -175,6 +181,8 @@ pub trait PacketView {
     fn version(&self) -> u32;
     /// Reads single fields without taking the message apart, if it is simple enough.
     fn flat(&self) -> Option<FlatReader<'_>>;
+    /// O(1) header-only reader for fixed fields, skipping trailing variable-length validation.
+    fn flat_header(&self) -> Option<FlatHeaderReader<'_>>;
     fn parsed(&mut self, dispatch: &mut Dispatch) -> Result<&Packet>;
 }
 
@@ -396,6 +404,19 @@ pub struct Snapshot {
 }
 pub trait GameState: Send + Sync {
     fn snapshot(&self) -> Snapshot;
+    fn state(&self) -> State {
+        self.snapshot().state
+    }
+    fn is_loading(&self) -> bool {
+        self.snapshot().loading
+    }
+    fn is_ingame_ready(&self) -> bool {
+        let s = self.snapshot();
+        s.state == State::Ingame && !s.loading
+    }
+    fn is_tba(&self) -> bool {
+        self.snapshot().is_tba
+    }
     fn subscribe(&self, listener: Arc<dyn Fn(Event, Instant) + Send + Sync>);
 }
 

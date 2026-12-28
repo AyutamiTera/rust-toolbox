@@ -371,7 +371,7 @@ impl Pinger {
                 ..Default::default()
             };
             runtime.hook_lazy_readonly(&self.owner, dispatch, name, version, options, move |dispatch, view, _, _| {
-                let (id, [a, b]) = if let (Some(field), Some(reader)) = (who_field, view.flat()) {
+                let (id, [a, b]) = if let (Some(field), Some(reader)) = (who_field, view.flat_header()) {
                     let read = |field| reader.read_i64(field).or_else(|| reader.read_bool(field).map(i64::from));
                     (reader.read_u64(field).unwrap_or(0), value_fields.map(|field| field.and_then(read).unwrap_or(0)))
                 } else {

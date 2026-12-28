@@ -105,13 +105,24 @@ fn upload_message(what: &str, results: Vec<Result<String, String>>) -> Result<St
     let text = format!("{what} {title}\n{}", lines.join("\n"));
     if failed { Err(text) } else { Ok(text) }
 }
+#[derive(Default)]
+struct OpenMeterSettings(Vec<gpui::WindowHandle<MeterSettings>>);
+impl gpui::Global for OpenMeterSettings {}
+
 impl MeterSettings {
+    pub fn close(cx: &mut gpui::App) {
+        let handles = std::mem::take(&mut cx.default_global::<OpenMeterSettings>().0);
+        for handle in handles {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
     pub fn open(
         controller: Arc<Mutex<Controller>>,
         id: u64,
         cx: &mut gpui::App,
     ) -> anyhow::Result<()> {
-        Self::open_page(controller, id, 0, true, cx)?;
+        let handle = Self::open_page(controller, id, 0, true, cx)?;
+        cx.default_global::<OpenMeterSettings>().0.push(handle);
         Ok(())
     }
 

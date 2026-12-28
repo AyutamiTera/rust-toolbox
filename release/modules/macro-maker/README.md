@@ -91,8 +91,37 @@ Array of actions that are going to be processed. You can have multiple actions p
 * disableIfSkillCooldown: **skill | [skills]** - This action is only executed if all of these skill(s) are not on cooldown
 * enableIfAbnormality: **abnormalityId | [abnormalityIds]** - This action is only executed if all of these abnormalities are active
 * disableIfAbnormality: **abnormalityId | [abnormalityIds]** - This action is only executed if all of these abnormalities are not active
+* enableIfWarriorEdge: **edge | [edges]** - Warrior only. This action is only executed if you have exactly this much edge (or one of these)
+* disableIfWarriorEdge: **edge | [edges]** - Warrior only. This action is only executed if you don't have this much edge (or any of these)
+* waitForAbnormality: **abnormalityId** - The action starts when this buff appears, up to 1 second after the key press or cast. **delay** counts from the buff. Useful for beer or brooches
+* cooldownCorrector: **ms** - Used together with **enableIfSkillCooldown**. Enter by how much the hit shortens the other skill's cooldown. Example: Aerial Scythe takes 5000 ms off Blade Frenzy
+
+If any action in a list uses one of the last four options, the conditions of the whole list are checked at the moment the actions run, not when they are planned.
+
+Warrior block cancels (a **keyTap** of Cross Parry, skill 32, with a **delay** and a condition) adjust themselves: if the server casts the skill slower than expected, the block comes later. They are skipped if the skill already ended or you cast something else. Set **fixedDelay: true** to keep the delay as it is, or **stopOnNextCast: false** to turn all of this off.
 
 #### Example
+
+Warrior: use a beer when Deadly Gamble starts, and cancel Aerial Scythe with a block if Blade Frenzy stays on cooldown.
+
+```JavaScript
+// Deadly Gamble
+"20": {
+    enabled: true,
+    key: "f1",
+    onCast: [
+        { action: "keyTap", key: "f3", waitForAbnormality: 100801, disableIfAbnormality: 70258 },
+    ],
+},
+// Aerial Scythe
+"41": {
+    enabled: true,
+    key: "q",
+    onCast: [
+        { action: "keyTap", skill: "32", skillSubId: 31, delay: 600, enableIfSkillCooldown: "42", cooldownCorrector: 5000, enableIfAbnormality: 100201 },
+    ],
+},
+```
 
 Spring Attack -> Wallop only if Wallop is not on cooldown, block cancel it otherwise.
 

@@ -2,7 +2,7 @@
 use super::common::*;
 use crate::ui::*;
 use gpui::{prelude::*, *};
-use toolbox_tcc::{db::{self, Monster}, enums::EnrageLabelMode, Tcc, WindowId};
+use toolbox_tcc::{db::{self, MonsterRef}, enums::EnrageLabelMode, Tcc, WindowId};
 
 pub fn page(t: &Tcc, scrolling: &Scrolling) -> Page {
     let (s, id) = (&t.settings.npc_window_settings, WindowId::Boss);
@@ -25,10 +25,10 @@ pub fn page(t: &Tcc, scrolling: &Scrolling) -> Page {
     }
 }
 /// A monster that is hidden; taking the tick away shows it again.
-fn hidden_monster(monster: &Monster, enabled: bool) -> Stateful<Div> {
+fn hidden_monster(monster: MonsterRef<'_>, enabled: bool) -> Stateful<Div> {
     let (zone, template) = (monster.zone, monster.template);
     let face = if monster.is_boss { "kr_boss_icon_full.png" } else { "kr_mob_icon.png" };
     div().id(SharedString::from(format!("{zone}/{template}"))).row().flex_none()
         .child(div().w(u(40.)).h(u(36.)).flex_none().center().overflow_hidden().child(picture(face).max_w(u(40.)).max_h(u(36.)).object_fit(ObjectFit::Contain)))
-        .child(div().flex_1().min_w_0().child(tick_row(monster.name.clone(), true, move |hidden, t| { db::edit_hidden(t, zone, template, hidden); t.touch(WindowId::Settings); }).enabled(enabled)))
+        .child(div().flex_1().min_w_0().child(tick_row(monster.name.to_owned(), true, move |hidden, t| { db::edit_hidden(t, zone, template, hidden); t.touch(WindowId::Settings); }).enabled(enabled)))
 }

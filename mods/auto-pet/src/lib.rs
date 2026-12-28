@@ -202,7 +202,7 @@ fn install(
         5,
         HookOptions::default(),
         move |dispatch, view, _, _| {
-            let (loc, dir) = match (loc_fields, view.flat()) {
+            let (loc, dir) = match (loc_fields, view.flat_header()) {
                 (Some((f_loc, f_w)), Some(reader)) => {
                     (reader.read_vec3(f_loc), reader.read_f64(f_w))
                 }
@@ -230,13 +230,31 @@ fn install(
         },
     )?;
     let pet = source.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_REQUEST_DESPAWN_SERVANT",
         1,
         HookOptions::default(),
-        move |_, event, _, _| {
+        move |dispatch, view, _, _| {
+            if let Some(h) = view.flat_header() {
+                if let Some(gid) = h.u64("gameId") {
+                    let mut state = pet.state.lock().unwrap();
+                    if state.game_id.as_u64() != Some(gid) {
+                        return None;
+                    }
+                    state.summoned = false;
+                    state.game_id = Value::Null;
+                    state.new = None;
+                    if h.u32("despawnType") == Some(0) {
+                        state.first = true;
+                    }
+                    return None;
+                }
+            }
+            let Ok(event) = view.parsed(dispatch) else {
+                return None;
+            };
             let event = toolbox_plugin::game_model::packet(event);
             let mut state = pet.state.lock().unwrap();
             if event["gameId"] == state.game_id {
@@ -247,23 +265,33 @@ fn install(
                     state.first = true;
                 }
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let pet = source.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_REQUEST_SPAWN_SERVANT",
         4,
         HookOptions::default(),
-        move |dispatch, event, _, _| {
+        move |dispatch, view, _, _| {
+            if let Some(h) = view.flat_header() {
+                if let Some(owner_id) = h.u64("ownerId") {
+                    if !pet.model.me.is(owner_id) {
+                        return None;
+                    }
+                }
+            }
+            let Ok(event) = view.parsed(dispatch) else {
+                return None;
+            };
             let event = Value::Object(toolbox_plugin::game_model::packet(event));
             if !event["ownerId"]
                 .as_u64()
                 .is_some_and(|id| pet.model.me.is(id))
             {
-                return ParsedHookOutcome::Pass;
+                return None;
             }
             let key = pet.key();
             let saved_main = pet.settings.data()["servantsList"]
@@ -298,7 +326,7 @@ fn install(
             if pet.allowed() {
                 let _ = pet.use_skill(dispatch);
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let pet = source.clone();
@@ -400,13 +428,44 @@ fn install(
         Ok(())
     })?;
     let pet = source.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_UPDATE_SERVANT_INFO",
         1,
         HookOptions::default(),
-        move |dispatch, event, _, _| {
+        move |dispatch, view, _, _| {
+            if let Some(h) = view.flat_header() {
+                if let Some(dbid) = h.u64("dbid") {
+                    let state = pet.state.lock().unwrap();
+                    let unique = state.main.as_ref().map(|main| main.unique);
+                    let matches = unique.is_some_and(|unique| {
+                        unique.is_finite()
+                            && unique >= 0.0
+                            && unique < 18446744073709551616.0
+                            && dbid == unique as u64
+                    });
+                    if !matches || !state.summoned {
+                        return None;
+                    }
+                    drop(state);
+                    if let Some(energy_val) = h.f64("energy") {
+                        let energy = energy_val / 300.0 * 100.0;
+                        if pet.settings.enabled("enabled")
+                            && !pet.model.me.in_combat()
+                            && energy <= toolbox_plugin::js_number::number(&pet.settings.data()["feedWhenBelow"])
+                        {
+                            if let Err(error) = pet.feed(dispatch) {
+                                pet.runtime.record_error(format!("Auto Pet: {error:#}"));
+                            }
+                        }
+                        return None;
+                    }
+                }
+            }
+            let Ok(event) = view.parsed(dispatch) else {
+                return None;
+            };
             let event = toolbox_plugin::game_model::packet(event);
             let state = pet.state.lock().unwrap();
             let unique = state.main.as_ref().map(|main| main.unique);
@@ -429,7 +488,7 @@ fn install(
                     pet.runtime.record_error(format!("Auto Pet: {error:#}"));
                 }
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let pet = source.clone();

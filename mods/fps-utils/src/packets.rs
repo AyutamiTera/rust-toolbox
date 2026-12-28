@@ -987,6 +987,8 @@ pub(super) fn install(
                 | "S_ABNORMALITY_END"
                 | "S_ACTION_STAGE"
                 | "S_ACTION_END"
+                | "S_SPAWN_PROJECTILE"
+                | "S_START_USER_PROJECTILE"
                 | "S_PLAYER_CHANGE_MP"
                 | "S_CREATURE_CHANGE_HP"
                 | "S_EACH_SKILL_RESULT"
@@ -1014,8 +1016,19 @@ pub(super) fn install(
                 },
                 move |dispatch, view, _, _| {
                     let flags = engine.flags();
-                    if let Some(reader) = view.flat() {
+                    if let Some(reader) = view.flat_header() {
                         match name {
+                            "S_SPAWN_PROJECTILE" | "S_START_USER_PROJECTILE" => {
+                                if !flags.hide_blacklisted_projectiles
+                                    && !flags.hide_all_projectiles
+                                    && !flags.mode_ge_2
+                                {
+                                    let state = engine.state.lock().unwrap();
+                                    if !state.projectile_debug && state.hidden_users.is_empty() {
+                                        return CowHookOutcome::Pass;
+                                    }
+                                }
+                            }
                             "S_PLAYER_CHANGE_MP" => {
                                 if !flags.hide_mp_numbers {
                                     return CowHookOutcome::Pass;

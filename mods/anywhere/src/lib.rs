@@ -6,7 +6,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    Dispatch, FieldValue, HookOptions,
 };
 
 const ID: &str = "anywhere";
@@ -69,7 +69,7 @@ fn install(
         } else {
             let chat = chat.clone();
             let prefix = prefix.clone();
-            runtime.hook_parsed(
+            runtime.hook_parsed_readonly(
                 &owned,
                 dispatch,
                 "C_NPC_CONTACT",
@@ -89,7 +89,7 @@ fn install(
                         Some(&prefix),
                         &format!("Contacted NPC with ID: {id}"),
                     );
-                    ParsedHookOutcome::Pass
+                    None
                 },
             )?;
         }

@@ -46,7 +46,62 @@ pub use settings::{HotKey, Settings};
 pub use skill::{Cooldown, Skill, SkillWithEffect};
 
 pub use db::Db;
-use std::{collections::{BTreeSet, HashMap, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard}};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+};
+use toolbox_core::FastHashMap;
+
+/// Tracks the last `tcc-settings.json` state TCC read from or wrote to disk so
+/// externally placed or edited settings files are never silently overwritten.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsDisk {
+    /// Constructed in memory via [`Tcc::with`] without reading disk.
+    #[default]
+    Untracked,
+    /// No readable `tcc-settings.json` existed on disk when TCC last checked.
+    Missing,
+    /// Exact `(byte_len, sha256)` of the `tcc-settings.json` TCC last loaded or wrote.
+    Known(u64, [u8; 32]),
+}
+impl SettingsDisk {
+    fn from_bytes(bytes: &[u8]) -> Self {
+        Self::Known(bytes.len() as u64, Sha256::digest(bytes).into())
+    }
+}
+enum DiskRead {
+    Missing,
+    IoError(std::io::Error),
+    Present(Vec<u8>, SettingsDisk),
+}
+fn read_settings_disk(path: &Path) -> DiskRead {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let fp = SettingsDisk::from_bytes(&bytes);
+            DiskRead::Present(bytes, fp)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DiskRead::Missing,
+        Err(error) => DiskRead::IoError(error),
+    }
+}
+
+fn packet_routes(name: &str) -> &'static [&'static Module] {
+    static ROUTES: OnceLock<FastHashMap<&'static str, Box<[&'static Module]>>> = OnceLock::new();
+    let routes = ROUTES.get_or_init(|| {
+        let mut map: FastHashMap<&'static str, Vec<&'static Module>> = FastHashMap::default();
+        for module in MODULES {
+            for packet in module.packets {
+                map.entry(packet).or_default().push(module);
+            }
+        }
+        map.into_iter()
+            .map(|(k, v)| (k, v.into_boxed_slice()))
+            .collect()
+    });
+    routes.get(name).map_or(&[], |slice| slice.as_ref())
+}
 
 /// Something that happened inside TCC that more than one part reacts to.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,30 +205,49 @@ pub struct Tcc {
     /// Questions waiting for the player, oldest first.
     pub questions: VecDeque<Question>,
     settings_changed_at: Option<i64>,
+    settings_user_edited: bool,
+    settings_disk: SettingsDisk,
     actions: Vec<Action>,
     events: VecDeque<Event>,
     dirty: BTreeSet<WindowId>,
     dirty_all: bool,
     next_id: u64,
-    routes: HashMap<&'static str, Vec<&'static Module>>,
 }
 impl Tcc {
     /// Start with the settings saved in `folder`. The names and texts come later, with [`Tcc::set_db`].
     pub fn open(folder: &Path, now: i64) -> Self {
         let path = folder.join(settings::FILE);
-        let loaded = if path.exists() { Settings::load(&path) } else { Ok(Settings::default()) };
-        let problem = loaded.as_ref().err().map(|error| format!("{error:#}"));
-        if problem.is_some() {
-            // Keep the unreadable file for the player instead of writing over it.
-            let _ = std::fs::rename(&path, folder.join("tcc-settings.broken.json"));
-        }
-        let mut this = Self::with(loaded.unwrap_or_default(), Arc::new(Db::default()), folder.into(), now);
-        if let Some(problem) = problem { this.log(format!("Could not read the settings, starting with fresh ones. {problem}")); }
+        let (settings, disk, problem) = match read_settings_disk(&path) {
+            DiskRead::Missing => (Settings::default(), SettingsDisk::Missing, None),
+            DiskRead::IoError(error) => (
+                Settings::default(),
+                SettingsDisk::Missing,
+                Some(format!("Could not read {} ({error}); leaving the file untouched.", path.display())),
+            ),
+            DiskRead::Present(bytes, fp) => {
+                let parsed = std::str::from_utf8(&bytes)
+                    .map_err(anyhow::Error::from)
+                    .and_then(Settings::parse);
+                match parsed {
+                    Ok(settings) => (settings, fp, None),
+                    Err(error) => {
+                        // Keep the unreadable file for the player instead of writing over it.
+                        let _ = std::fs::rename(&path, folder.join("tcc-settings.broken.json"));
+                        (
+                            Settings::default(),
+                            SettingsDisk::Missing,
+                            Some(format!("Could not read the settings, starting with fresh ones. Reading {}: {error:#}", path.display())),
+                        )
+                    }
+                }
+            }
+        };
+        let mut this = Self::with(settings, Arc::new(Db::default()), folder.into(), now);
+        this.settings_disk = disk;
+        if let Some(problem) = problem { this.log(problem); }
         this
     }
     pub fn with(settings: Settings, db: Arc<Db>, folder: PathBuf, now: i64) -> Self {
-        let mut routes: HashMap<&'static str, Vec<&'static Module>> = HashMap::new();
-        for module in MODULES { for packet in module.packets { routes.entry(packet).or_default().push(module); } }
         Self {
             now, settings, db, folder,
             game: Default::default(), daily: Default::default(), visibility: Default::default(), class: Default::default(),
@@ -181,8 +255,8 @@ impl Tcc {
             group: Default::default(), flight: Default::default(), civil_unrest: Default::default(), loot: Default::default(),
             lfg: Default::default(), player_menu: Default::default(), chat: Default::default(), dashboard: Default::default(),
             notifications: Default::default(), perf: Default::default(), floating: Default::default(), interop: Default::default(),
-            questions: VecDeque::new(), settings_changed_at: None, actions: vec![], events: VecDeque::new(), dirty: BTreeSet::new(),
-            dirty_all: true, next_id: 1, routes,
+            questions: VecDeque::new(), settings_changed_at: None, settings_user_edited: false, settings_disk: SettingsDisk::Untracked,
+            actions: vec![], events: VecDeque::new(), dirty: BTreeSet::new(), dirty_all: true, next_id: 1,
         }
     }
 
@@ -190,7 +264,7 @@ impl Tcc {
     /// Handle one packet and everything that follows from it.
     pub fn packet(&mut self, packet: &Packet) {
         self.now = self.now.max(packet.time);
-        for module in self.routes.get(packet.name).cloned().unwrap_or_default() { (module.on_packet)(self, packet); }
+        for &module in packet_routes(packet.name) { (module.on_packet)(self, packet); }
         self.settle();
     }
     /// Let time pass. Call about ten times a second.
@@ -268,6 +342,7 @@ impl Tcc {
     pub fn edit_settings(&mut self, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         self.settings_changed_at = Some(self.now);
+        self.settings_user_edited = true;
         self.emit(Event::Settings);
         self.touch_all();
         self.settle();
@@ -276,23 +351,88 @@ impl Tcc {
     pub fn edit_quietly(&mut self, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         self.settings_changed_at = Some(self.now);
+        self.settings_user_edited = true;
+    }
+    /// Internal runtime updates (such as last-seen login language/account hash) that should
+    /// never overwrite an externally placed `tcc-settings.json`.
+    pub(crate) fn edit_auto(&mut self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        self.settings_changed_at = Some(self.now);
     }
     /// Change what a window saves for itself: its place, size or buttons. Only that window is redrawn.
     pub fn edit_window(&mut self, id: WindowId, change: impl FnOnce(&mut settings::WindowBase, Class)) {
         let class = self.my_class();
         if let Some(window) = self.window_mut(id) { change(window, class); }
         self.settings_changed_at = Some(self.now);
+        self.settings_user_edited = true;
         self.touch(id);
+    }
+    /// If `tcc-settings.json` was placed or replaced on disk outside TCC since TCC last loaded
+    /// or saved it (and there are no unsaved in-app user edits), reloads it and returns `true`.
+    pub fn reload_external_settings(&mut self) -> bool {
+        if self.settings_disk == SettingsDisk::Untracked { return false; }
+        if self.settings_user_edited && self.settings_changed_at.is_some() { return false; }
+        let path = self.folder.join(settings::FILE);
+        match read_settings_disk(&path) {
+            DiskRead::Present(bytes, fp) if self.settings_disk != fp => self.adopt_external_bytes(&bytes, fp),
+            _ => false,
+        }
+    }
+    fn adopt_external_bytes(&mut self, bytes: &[u8], fp: SettingsDisk) -> bool {
+        let parsed = std::str::from_utf8(bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(Settings::parse);
+        match parsed {
+            Ok(settings) => {
+                self.settings = settings;
+                self.settings_disk = fp;
+                self.settings_changed_at = None;
+                self.settings_user_edited = false;
+                chat::on_settings_reloaded(self);
+                buffs::adopt_favorites(self);
+                self.emit(Event::Settings);
+                self.ui(UiAction::ReloadPositions);
+                self.touch_all();
+                self.settle();
+                self.log("Reloaded tcc-settings.json from disk.");
+                true
+            }
+            Err(error) => {
+                self.log(format!("Keeping externally changed tcc-settings.json on disk (could not read it): {error:#}"));
+                false
+            }
+        }
     }
     pub fn save_settings(&mut self) {
         self.settings_changed_at = None;
-        if let Err(error) = self.settings.save(&self.folder.join(settings::FILE)) { self.log(format!("Could not save the settings: {error:#}")); }
+        let path = self.folder.join(settings::FILE);
+        if self.settings_disk != SettingsDisk::Untracked {
+            match read_settings_disk(&path) {
+                DiskRead::IoError(error) => {
+                    self.log(format!("Could not check existing settings before saving: {error}"));
+                    return;
+                }
+                DiskRead::Present(bytes, fp) if self.settings_disk != fp => {
+                    // Never clobber a `tcc-settings.json` that appeared or changed externally on disk.
+                    self.adopt_external_bytes(&bytes, fp);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match self.settings.serialize_bytes().and_then(|bytes| files::write(&path, &bytes).map(|()| bytes)) {
+            Ok(bytes) => {
+                self.settings_disk = SettingsDisk::from_bytes(&bytes);
+                self.settings_user_edited = false;
+            }
+            Err(error) => self.log(format!("Could not save the settings: {error:#}")),
+        }
     }
     /// TCC ends: don't wait any longer with settings that changed just now.
     pub fn finish(&mut self) { if self.settings_changed_at.is_some() { self.save_settings(); } }
     /// Write everything that has to survive a restart.
     pub fn save_all(&mut self) {
-        self.save_settings();
+        self.finish();
         dashboard::save_characters(self);
         cooldowns::save(self);
     }

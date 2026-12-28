@@ -10,7 +10,7 @@ use toolbox_plugin::{
     packet,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, HookOptions, ParsedHookOutcome,
+    Dispatch, HookOptions,
 };
 
 const ID: &str = "auto-vanguard";
@@ -89,23 +89,26 @@ fn install(
     let pending = quests.clone();
     let action = complete.clone();
     let scheduler = runtime.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_COMPLETE_EVENT_MATCHING_QUEST",
         1,
         HookOptions::default(),
-        move |dispatch, event, _, _| {
+        move |dispatch, view, _, _| {
             if !flags.enabled("enabled") {
-                return ParsedHookOutcome::Pass;
+                return None;
             }
             let name = state.me.snapshot()["name"]
                 .as_str()
                 .unwrap_or("null")
                 .to_owned();
             if toolbox_plugin::settings::truthy(&flags.data()["exclude"][&name]) {
-                return ParsedHookOutcome::Pass;
+                return None;
             }
+            let Ok(event) = view.parsed(dispatch) else {
+                return None;
+            };
             pending.lock().unwrap().push(
                 event
                     .get("id")
@@ -115,7 +118,7 @@ fn install(
             if !state.me.in_battleground() {
                 let _ = action(&mut scheduler.clone(), dispatch);
             }
-            ParsedHookOutcome::Silenced
+            Some(false)
         },
     )?;
     let state = model.clone();

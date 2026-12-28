@@ -28,7 +28,7 @@ impl Dialog for View {
             .child(part("I thought the best I could do to help the community would be to add this message here, so that hopefully more people will put pressure on the developer for actual changes, since I've been playing this game for 6 years and it's really sad to see what it has become."))
             .child(part("This message will be displayed at every server login.").text_color(theme::WHITE.a(0.33)));
         // A click anywhere closes it, so the check box keeps its own clicks.
-        card().flex_none().w(u(780.)).h(u(430.)).cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.close(cx); hub::with(cx, |t| t.save_settings()); }))
+        card().flex_none().w(u(780.)).h(u(430.)).cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.close(cx); hub::with(cx, |t| t.finish()); }))
             .child(letter)
             .child(div().relative().flex_none().h(u(35.)).center().text_color(theme::WHITE.a(0.13)).child(if never { "Click to close this window" } else { "Click to temporarily close this window" })
                 .child(div().absolute().right(u(7.)).top_0().bottom_0().row().gap(u(12.)).text_color(theme::WHITE.a(0.78)).child("Don't show again")

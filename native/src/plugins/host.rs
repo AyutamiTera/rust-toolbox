@@ -201,6 +201,18 @@ impl api::GameState for GameState {
     fn snapshot(&self) -> api::Snapshot {
         self.snapshot()
     }
+    fn state(&self) -> api::State {
+        self.state()
+    }
+    fn is_loading(&self) -> bool {
+        self.is_loading()
+    }
+    fn is_ingame_ready(&self) -> bool {
+        self.is_ingame_ready()
+    }
+    fn is_tba(&self) -> bool {
+        self.is_tba()
+    }
     fn subscribe(&self, listener: Arc<dyn Fn(api::Event, Instant) + Send + Sync>) {
         self.subscribe(listener);
     }

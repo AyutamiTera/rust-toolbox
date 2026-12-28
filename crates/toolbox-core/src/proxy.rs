@@ -348,7 +348,11 @@ impl ProxyConnection {
                     if let Some(slot) = recycle_slot.as_deref_mut() {
                         if slot.capacity() == 0 && packet.capacity() <= OUTPUT_RETAIN_CAPACITY {
                             *slot = packet;
+                        } else {
+                            self.wire.recycle_packet(action.incoming, packet);
                         }
+                    } else {
+                        self.wire.recycle_packet(action.incoming, packet);
                     }
                 }
             }
@@ -383,7 +387,14 @@ impl NullTerminatedJsonCodec {
             start = end + 1;
         }
         if start > 0 {
-            self.buf.drain(..start);
+            if start >= self.buf.len() {
+                self.buf.clear();
+                if self.buf.capacity() > OUTPUT_RETAIN_CAPACITY {
+                    self.buf.shrink_to(OUTPUT_RETAIN_CAPACITY);
+                }
+            } else {
+                self.buf.drain(..start);
+            }
         }
         out
     }

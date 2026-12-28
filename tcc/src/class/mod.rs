@@ -119,7 +119,7 @@ impl Stacks {
     pub fn factor(&self) -> f64 { crate::text::factor(self.count as f64, self.max as f64) }
 }
 /// The skill of this class, or an empty one while the tables aren't there (`TryGetSkill`).
-pub fn skill(t: &Tcc, id: u32, class: Class) -> Skill { t.db.skill(id, class).cloned().unwrap_or_default() }
+pub fn skill(t: &Tcc, id: u32, class: Class) -> Skill { t.db.skill(id, class).map(|s| s.to_skill()).unwrap_or_default() }
 /// `SkillWithEffect`s and cooldowns are recognised by their picture, as every level of a skill has its own number.
 pub fn same_icon(a: &Skill, b: &Skill) -> bool { a.icon == b.icon && !a.icon.is_empty() }
 /// `StartSpecialSkill` for a class that shows these: starts the one with the same picture.
@@ -134,7 +134,7 @@ pub fn run_effect(mine: &mut Cooldown, effect: &Effect, new: bool, now: i64) {
 }
 /// The time before a skill's cooldown, for the cooldown window. The skill is found by its picture.
 pub fn precooldown(t: &mut Tcc, icon: &str, class: Class, ms: u32) {
-    if let Some(skill) = t.db.skill_by_icon(icon, class).cloned() { crate::cooldowns::start_precooldown(t, &skill, ms); }
+    if let Some(skill) = t.db.skill_by_icon(icon, class).map(|s| s.to_skill()) { crate::cooldowns::start_precooldown(t, &skill, ms); }
 }
 /// `CheckByIconName`: for effects whose numbers change too often. Endless ones don't count.
 pub fn has_icon(t: &Tcc, effect: &Effect, icon: &str) -> bool { t.db.abnormality(effect.id).is_some_and(|ab| ab.icon == icon && !ab.infinity) }
@@ -168,7 +168,7 @@ pub const MODULE: Module = Module {
 };
 fn on_packet(t: &mut Tcc, p: &Packet) {
     let effect = |p: &Packet| Effect { id: p.u32("id"), target: p.u64("target"), ..Effect::default() };
-    let known = |t: &Tcc, p: &Packet| t.db.skill(p.skill("skill"), t.my_class()).cloned();
+    let known = |t: &Tcc, p: &Packet| t.db.skill(p.skill("skill"), t.my_class()).map(|s| s.to_skill());
     match p.name {
         "S_ABNORMALITY_BEGIN" => {
             let effect = Effect { source: p.u64("source"), duration: p.u32("duration"), stacks: p.i32("stacks"), ..effect(p) };

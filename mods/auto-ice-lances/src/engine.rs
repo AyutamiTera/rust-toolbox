@@ -393,7 +393,7 @@ pub fn install(
                 let Some(this) = weak.upgrade() else {
                     return None;
                 };
-                if let (Some(f_loc), Some(f_w), Some(reader)) = (f_loc, f_w, view.flat()) {
+                if let (Some(f_loc), Some(f_w), Some(reader)) = (f_loc, f_w, view.flat_header()) {
                     if let (Some(loc), Some(w)) = (reader.read_vec3(f_loc), reader.read_f64(f_w)) {
                         this.update_my_loc(loc, w);
                         return None;
@@ -435,7 +435,7 @@ pub fn install(
                 return None;
             };
             if let (Some(f_id), Some(f_hz), Some(f_tpl), Some(reader)) =
-                (f_gage_id, f_gage_hz, f_gage_tpl, view.flat())
+                (f_gage_id, f_gage_hz, f_gage_tpl, view.flat_header())
             {
                 if let (Some(id), Some(hz), Some(tpl)) = (
                     reader.read_u64(f_id),
@@ -488,7 +488,7 @@ pub fn install(
                 return None;
             }
             if let (Some(f_gid), Some(f_skill), Some(f_loc), Some(reader)) =
-                (f_stage_gid, f_stage_skill, f_stage_loc, view.flat())
+                (f_stage_gid, f_stage_skill, f_stage_loc, view.flat_header())
             {
                 let gid = reader.read_u64(f_gid).unwrap_or(0);
                 if gid == cid && cid != 0 {
@@ -548,7 +548,7 @@ pub fn install(
                 if boss == 0 {
                     return None;
                 }
-                if let (Some(f_gid), Some(f_loc), Some(reader)) = (f_gid, f_loc, view.flat()) {
+                if let (Some(f_gid), Some(f_loc), Some(reader)) = (f_gid, f_loc, view.flat_header()) {
                     if reader.read_u64(f_gid) == Some(boss) {
                         if let Some(loc) = reader.read_vec3(f_loc) {
                             this.state.lock().unwrap().boss_loc = Some(loc);
@@ -592,7 +592,7 @@ pub fn install(
             if boss == 0 {
                 return None;
             }
-            if let (Some(f_gid), Some(reader)) = (f_despawn_gid, view.flat()) {
+            if let (Some(f_gid), Some(reader)) = (f_despawn_gid, view.flat_header()) {
                 if reader.read_u64(f_gid) == Some(boss) {
                     this.on_despawn_npc(boss);
                 }
@@ -639,7 +639,7 @@ pub fn install(
                     return None;
                 }
                 if let (Some(f_skill), Some(f_loc), Some(f_w), Some(reader)) =
-                    (f_skill, f_loc, f_w, view.flat())
+                    (f_skill, f_loc, f_w, view.flat_header())
                 {
                     if let (Some(skill), Some(loc), Some(w)) = (
                         reader.read_skill(f_skill),

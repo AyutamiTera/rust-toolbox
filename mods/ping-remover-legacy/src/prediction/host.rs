@@ -496,7 +496,7 @@ impl Host {
             version,
             options,
             move |dispatch, view, fake, _| {
-                if let (Some(f), Some(r)) = (me_field, view.flat()) {
+                if let (Some(f), Some(r)) = (me_field, view.flat_header()) {
                     if !r.read_u64(f).is_some_and(|id| host.kernel.library.is_me(id)) {
                         return CowHookOutcome::Pass;
                     }
@@ -615,7 +615,7 @@ impl Host {
                 if job.is_some_and(|job| host.kernel.library.job() != job) {
                     return None;
                 }
-                if let (Some(f), Some(r)) = (me_field, view.flat()) {
+                if let (Some(f), Some(r)) = (me_field, view.flat_header()) {
                     if !r.read_u64(f).is_some_and(|id| host.kernel.library.is_me(id)) {
                         return None;
                     }

@@ -188,6 +188,9 @@ impl Drop for SorcPendingClaim<'_> {
         }
     }
 }
+/// The server gives the buffs of Windsong up to 35 ms after it starts, and it may only start on the
+/// first repeat 20 ms later. The next skill must not stop it before that, or only the cooldown is left.
+const WINDSONG_BUFF: f64 = 60.;
 // Cyclone (including its granted spins) uses the original PR charge,
 // deferred input and retry paths. Other Berserker skills retain ownership.
 pub(super) fn tracks_replies(job: u32, skill: u32) -> bool {
@@ -2283,6 +2286,11 @@ impl Emulator {
         if !action.in_action {
             let elapsed = self.host.now() as f64 - action.last_end_time;
             delay -= if elapsed.is_nan() { 0. } else { elapsed };
+        } else if self.host.kernel.library.job() == 5
+            && action.last_stage_skill / 10000 == 35
+            && !plan.has("failed")
+        {
+            delay = delay.max(WINDSONG_BUFF - (self.host.now() as f64 - action.last_stage_time) + margin);
         }
         let delay = if prompt {
             delay.ceil()
@@ -2723,7 +2731,7 @@ impl Emulator {
             "S_ACTION_STAGE",
             options(-5., Some(false), Some(false)),
             move |host, dispatch, view, _| {
-                if let Some(r) = view.flat() {
+                if let Some(r) = view.flat_header() {
                     if !f_st_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -2886,7 +2894,7 @@ impl Emulator {
             "S_ACTION_END",
             options(-5., Some(false), Some(false)),
             move |host, dispatch, view, _| {
-                if let Some(r) = view.flat() {
+                if let Some(r) = view.flat_header() {
                     if !f_ae_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -3065,7 +3073,7 @@ impl Emulator {
                 {
                     return Ok(None);
                 }
-                let action_id = if let Some(r) = view.flat() {
+                let action_id = if let Some(r) = view.flat_header() {
                     if !f_st_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -3166,7 +3174,7 @@ impl Emulator {
                 {
                     return Ok(None);
                 }
-                let end_id = if let Some(r) = view.flat() {
+                let end_id = if let Some(r) = view.flat_header() {
                     if !f_ae_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -3511,7 +3519,7 @@ impl Emulator {
         }
         let h = self.helpers()?;
         let wire_def = self.host.kernel.defs.get(dispatch, name, view.version()).ok();
-        let mut input = if let (Some(r), Some(def)) = (view.flat(), wire_def) {
+        let mut input = if let (Some(r), Some(def)) = (view.flat_header(), wire_def) {
             let skill_id = f_skill
                 .and_then(|f| r.read_skill(f).map(|s| s.id).or_else(|| r.read_u32(f)))
                 .unwrap_or(0);

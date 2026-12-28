@@ -368,3 +368,46 @@ fn a_main_that_is_nearly_ready_does_not_hold_the_whole_animation() {
         graph.close(&mut rig.dispatch).unwrap();
     }
 }
+
+/// Spring Attack, then Wallop pressed at any point before the last hit and ready at
+/// any point of the animation: it chains, without spending another entry skill.
+#[test]
+fn wallop_chains_from_spring_whenever_it_is_ready_in_time() {
+    for protection in [true, false] {
+        for bonus in [63, 117] {
+            for press in [20, 200, 330] {
+                let mut left = 0;
+                loop {
+                    let Some((mut rig, graph, mut server)) = spring_with_cooldowns(bonus, &[(251000, left)]) else { return };
+                    rig.host.kernel.settings.mutate(|s| s["lancer_hit_protection"] = json!(protection));
+                    let begun = now(&rig);
+                    let speed = rig.host.kernel.core.action_snap().speed_real;
+                    let length = rig.host.evaluate(|e| e.animation_all(131130, speed, None)).unwrap();
+                    if left as f64 > length - 110. {
+                        assert!(left > 600, "{length}");
+                        break;
+                    }
+                    while now(&rig) < begun + press {
+                        server.step(&mut rig, 0);
+                    }
+                    start(&mut rig, 251000);
+                    let case = format!("protection {protection}, bonus {bonus}, press {press}, ready in {left}");
+                    while current(&rig) != Some(251030) {
+                        assert_eq!(current(&rig), Some(131130), "{case}");
+                        assert!(now(&rig) < begun + left.max(600) + 60, "{case}: late");
+                        server.step(&mut rig, 0);
+                    }
+                    for _ in 0..250 {
+                        server.step(&mut rig, 0);
+                    }
+                    assert!(server.slow().is_empty(), "{case}: {:?}", server.started);
+                    assert_eq!(server.started.last().unwrap().0, 251030, "{case}");
+                    let entries = server.started.iter().filter(|s| s.0 / 10000 == 18).count();
+                    assert_eq!(entries, 1, "{case}: {:?}", server.started);
+                    graph.close(&mut rig.dispatch).unwrap();
+                    left += 90;
+                }
+            }
+        }
+    }
+}

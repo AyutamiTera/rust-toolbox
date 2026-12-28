@@ -168,20 +168,21 @@ fn programs(spec: (i32, usize, usize), mut each: impl FnMut(u32, &[u16])) -> Opt
 fn is_game(name: &str) -> bool {
     name.eq_ignore_ascii_case("TERA.exe") || name.eq_ignore_ascii_case("VTEQ.exe")
 }
+/// Reusable process-list buffer for `game_may_run()`. Released on `Bridge::stop()`.
+static SCAN_BUFFER: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn release_scan_buffer() {
+    let mut buf = SCAN_BUFFER.lock().unwrap();
+    *buf = Vec::new();
+}
+
 /// While Toolbox waits for the game it looks many times a second, and a whole snapshot takes
 /// milliseconds each time. Reuses one query buffer and caches the working list class so
 /// idle polling makes zero heap allocations. `true` also if the lists can't tell.
 fn game_may_run() -> bool {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Mutex, OnceLock,
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     static WORKING: AtomicUsize = AtomicUsize::new(usize::MAX);
-    static BUFFER: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
-    let mut buf = BUFFER
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap();
+    let mut buf = SCAN_BUFFER.lock().unwrap();
     let probe = |spec: (i32, usize, usize), buf: &mut Vec<u64>| -> Option<bool> {
         let mut found = false;
         scan_programs(spec, buf, |_, data, from, len| {

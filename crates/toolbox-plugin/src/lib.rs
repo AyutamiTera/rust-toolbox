@@ -27,8 +27,10 @@ pub mod library;
 pub mod windows;
 
 pub use api::{
-    Connection, CowHookOutcome, Customize, Dispatch, EventMetadata, FieldValue, FlatArray, FlatField, FlatLayout,
-    FlatReader, HookFilter, HookOptions, Name, ParsedHookOutcome, ParsedSystemMessage, RawHookOutcome, SkillId, Vec3,
+    Connection, CowHookOutcome, Customize, Dispatch, EventMetadata, FastHashMap, FastHashSet,
+    FastIntBuildHasher, FieldValue, FlatArray, FlatField, FlatHeaderReader, FlatLayout,
+    FlatReader, HookFilter, HookOptions, Name, ParsedHookOutcome, ParsedSystemMessage,
+    RawHookOutcome, SkillId, Vec3,
 };
 pub type PacketView<'a> = dyn api::PacketView + 'a;
 /// The name of this kit; see `build.rs`.
@@ -98,34 +100,61 @@ pub mod game_model {
 
     pub fn value(field: &FieldValue) -> Value {
         match field {
-            FieldValue::Bool(v) => json!(v),
-            FieldValue::Byte(v) => json!(v),
-            FieldValue::Int16(v) => json!(v),
-            FieldValue::UInt16(v) => json!(v),
-            FieldValue::Int32(v) => json!(v),
-            FieldValue::UInt32(v) => json!(v),
-            FieldValue::Int64(v) => json!(v),
-            FieldValue::UInt64(v) => json!(v),
+            FieldValue::Bool(v) => Value::Bool(*v),
+            FieldValue::Byte(v) => Value::Number((*v).into()),
+            FieldValue::Int16(v) => Value::Number((*v).into()),
+            FieldValue::UInt16(v) => Value::Number((*v).into()),
+            FieldValue::Int32(v) => Value::Number((*v).into()),
+            FieldValue::UInt32(v) => Value::Number((*v).into()),
+            FieldValue::Int64(v) => Value::Number((*v).into()),
+            FieldValue::UInt64(v) => Value::Number((*v).into()),
             FieldValue::Float(v) => json!(f64::from(*v)),
             FieldValue::Double(v) | FieldValue::Angle(v) => json!(v),
-            FieldValue::String(v) => json!(v),
+            FieldValue::String(v) => Value::String(v.clone()),
             FieldValue::Array(v) => Value::Array(v.iter().map(value).collect()),
             FieldValue::Object(v) => Value::Object(packet(v)),
-            FieldValue::Vec3(v) | FieldValue::Vec3fa(v) => json!({"x":v.x,"y":v.y,"z":v.z}),
+            FieldValue::Vec3(v) | FieldValue::Vec3fa(v) => {
+                let mut m = Map::with_capacity(3);
+                m.insert("x".into(), json!(v.x));
+                m.insert("y".into(), json!(v.y));
+                m.insert("z".into(), json!(v.z));
+                Value::Object(m)
+            }
             FieldValue::SkillId(v) | FieldValue::SkillId32(v) => {
-                json!({"id":v.id,"type":v.kind,"npc":v.npc,"huntingZoneId":v.hunting_zone_id,"reserved":v.reserved})
+                let mut m = Map::with_capacity(5);
+                m.insert("id".into(), Value::Number(v.id.into()));
+                m.insert("type".into(), Value::Number(v.kind.into()));
+                m.insert("npc".into(), Value::Bool(v.npc));
+                m.insert("huntingZoneId".into(), Value::Number(v.hunting_zone_id.into()));
+                m.insert("reserved".into(), Value::Number(v.reserved.into()));
+                Value::Object(m)
             }
             FieldValue::Customize(v) => {
-                json!({"unk":v.unk,"skinColor":v.skin_color,"faceStyle":v.face_style,"faceDecal":v.face_decal,"hairStyle":v.hair_style,"hairColor":v.hair_color,"voice":v.voice,"tattoos":v.tattoos})
+                let mut m = Map::with_capacity(8);
+                m.insert("unk".into(), Value::Number(v.unk.into()));
+                m.insert("skinColor".into(), Value::Number(v.skin_color.into()));
+                m.insert("faceStyle".into(), Value::Number(v.face_style.into()));
+                m.insert("faceDecal".into(), Value::Number(v.face_decal.into()));
+                m.insert("hairStyle".into(), Value::Number(v.hair_style.into()));
+                m.insert("hairColor".into(), Value::Number(v.hair_color.into()));
+                m.insert("voice".into(), Value::Number(v.voice.into()));
+                m.insert("tattoos".into(), Value::Number(v.tattoos.into()));
+                Value::Object(m)
             }
-            FieldValue::Bytes(v) => json!({"type":"Buffer","data":v}),
+            FieldValue::Bytes(v) => {
+                let mut m = Map::with_capacity(2);
+                m.insert("type".into(), Value::String("Buffer".into()));
+                m.insert("data".into(), Value::Array(v.iter().map(|&b| Value::Number(b.into())).collect()));
+                Value::Object(m)
+            }
         }
     }
     pub fn packet(fields: &Packet) -> Map<String, Value> {
-        fields
-            .iter()
-            .map(|(name, field)| (name.to_string(), value(field)))
-            .collect()
+        let mut out = Map::with_capacity(fields.len());
+        for (name, field) in fields {
+            out.insert(name.to_string(), value(field));
+        }
+        out
     }
     /// Only the named fields of a packet, for one that is too big to convert whole.
     pub fn fields(fields: &Packet, names: &[&str]) -> Value {

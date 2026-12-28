@@ -47,12 +47,13 @@ use super::{colors, pkgio};
 use toolbox_gpk::sha256;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
+#[cfg(test)]
 use std::sync::OnceLock;
 
 const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 
 #[derive(Debug, Deserialize)]
-struct Flame {
+pub struct Flame {
     skill: String,
     /// sha256 of the module's base package the packages are recorded against (tests).
     #[cfg_attr(not(test), allow(dead_code))]
@@ -169,11 +170,14 @@ enum Color {
     Keep { values: Vec<(usize, f64, f64, f64)> },
 }
 
+pub fn load() -> Flame {
+    serde_json::from_str(include_str!("../../assets/flame.json")).expect("flame.json")
+}
+
+#[cfg(test)]
 fn data() -> &'static Flame {
     static DATA: OnceLock<Flame> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("../../assets/flame.json")).expect("flame.json")
-    })
+    DATA.get_or_init(load)
 }
 
 fn unhex(text: &str) -> Result<Vec<u8>> {
@@ -321,8 +325,7 @@ fn is_dark(dark: &Dark, image: &[u8]) -> Result<bool> {
 /// over `image`, the palette's tint of `asset` (`colors::tint_image`), for the color `hex` the package
 /// was tinted with. An error means the module's package is not the expected one; `image` may then be
 /// partly written, and the caller tints it again.
-pub fn layers(logical: &str, asset: &[u8], image: &mut [u8], hex: &str) -> Option<Result<()>> {
-    let flame = data();
+pub fn layers_with(flame: &Flame, logical: &str, asset: &[u8], image: &mut [u8], hex: &str) -> Option<Result<()>> {
     let layers = flame.layers.iter().find(|layers| layers.logical == logical)?;
     Some((|| {
         ensure!(sha256(asset) == layers.asset, "the module's package is not the one the layers were built from");
@@ -339,16 +342,25 @@ pub fn layers(logical: &str, asset: &[u8], image: &mut [u8], hex: &str) -> Optio
     })())
 }
 
+#[cfg(test)]
+pub fn layers(logical: &str, asset: &[u8], image: &mut [u8], hex: &str) -> Option<Result<()>> {
+    layers_with(data(), logical, asset, image, hex)
+}
+
 /// `logical`'s package recolored for `hex`, when it is one of `skill`'s flame packages (None
 /// otherwise). An error means the module's package is not the expected one: the caller then uses the
 /// palette colors.
-pub fn recolor(logical: &str, skill: &str, asset: &[u8], hex: &str) -> Option<Result<Vec<u8>>> {
-    let flame = data();
+pub fn recolor_with(flame: &Flame, logical: &str, skill: &str, asset: &[u8], hex: &str) -> Option<Result<Vec<u8>>> {
     if skill != flame.skill {
         return None;
     }
     let package = flame.packages.iter().find(|package| package.logical == logical)?;
     Some(apply(flame, package, asset, hex))
+}
+
+#[cfg(test)]
+pub fn recolor(logical: &str, skill: &str, asset: &[u8], hex: &str) -> Option<Result<Vec<u8>>> {
+    recolor_with(data(), logical, skill, asset, hex)
 }
 
 #[cfg(test)]

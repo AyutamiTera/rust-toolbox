@@ -50,7 +50,7 @@ impl Abnormalities {
             "S_ACTION_STAGE",
             options(100., Some(true), Some(false)),
             move |host, dispatch, view, _| {
-                let (game_id, skill, stage_num, local_action) = if let Some(r) = view.flat() {
+                let (game_id, skill, stage_num, local_action) = if let Some(r) = view.flat_header() {
                     let Some(gid) = f_stage_gid.and_then(|f| r.read_u64(f)) else {
                         return Ok(None);
                     };
@@ -273,7 +273,7 @@ impl Abnormalities {
             "S_ACTION_END",
             options(100., Some(true), Some(false)),
             move |host, dispatch, view, _| {
-                let (skill, end_action, end_type) = if let Some(r) = view.flat() {
+                let (skill, end_action, end_type) = if let Some(r) = view.flat_header() {
                     if !f_end_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|gid| host.kernel.library.is_me(gid))
@@ -473,7 +473,7 @@ impl Abnormalities {
             "S_ABNORMALITY_END",
             options(-5., Some(false), Some(false)),
             move |host, dispatch, view, _| {
-                let id = if let Some(r) = view.flat() {
+                let id = if let Some(r) = view.flat_header() {
                     if !f_ae_target
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|t| host.kernel.library.is_me(t))
@@ -799,7 +799,7 @@ pub fn install_effects(
                 if !has_pending.load(Ordering::Acquire) {
                     return Ok(None);
                 }
-                let abnorm_id = if let Some(r) = view.flat() {
+                let abnorm_id = if let Some(r) = view.flat_header() {
                     if !f_target
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|t| host.kernel.library.is_me(t))
@@ -873,7 +873,7 @@ pub fn install_effects(
             name,
             options(100., Some(true), Some(false)),
             move |host, dispatch, view, _| {
-                let (abnorm_id, event_stacks) = if let Some(r) = view.flat() {
+                let (abnorm_id, event_stacks) = if let Some(r) = view.flat_header() {
                     if !f_target
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|t| host.kernel.library.is_me(t))

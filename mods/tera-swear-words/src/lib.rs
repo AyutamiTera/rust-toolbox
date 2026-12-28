@@ -5,7 +5,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    CowHookOutcome, Dispatch, FieldValue, HookOptions,
 };
 
 fn install(
@@ -19,11 +19,28 @@ fn install(
 ) -> Result<Port> {
     let options = HookOptions { order: 100.0, ..Default::default() };
     for (name, version) in [("S_CHAT", 3), ("S_WHISPER", 3), ("S_PRIVATE_CHAT", 1), ("C_CHAT", 1), ("C_WHISPER", 1)] {
-        runtime.hook_parsed(owner, dispatch, name, version, options, |_, event, _, _| {
-            if let Some(FieldValue::String(message)) = event.get_mut("message") {
-                *message = unfilter(message);
+        runtime.hook_lazy_cow(owner, dispatch, name, version, options, |dispatch, view, _, _| {
+            if let Some(msg) = view.flat_header().and_then(|h| h.string("message")) {
+                if !msg.contains("<FONT>") {
+                    return CowHookOutcome::Pass;
+                }
             }
-            ParsedHookOutcome::Modified
+            let Ok(event) = view.parsed(dispatch) else {
+                return CowHookOutcome::Pass;
+            };
+            let Some(FieldValue::String(message)) = event.get("message") else {
+                return CowHookOutcome::Pass;
+            };
+            if !message.contains("<FONT>") {
+                return CowHookOutcome::Pass;
+            }
+            let cleaned = unfilter(message);
+            if cleaned == *message {
+                return CowHookOutcome::Pass;
+            }
+            let mut owned = event.clone();
+            owned.insert("message".into(), FieldValue::String(cleaned));
+            CowHookOutcome::Modified(owned)
         })?;
     }
     Ok(Port::new(owner))

@@ -1,16 +1,13 @@
 //! Local compiled-definition cache built from `Dispatch::definition_source`.
 //! Preserves zero-allocation flat packet writing and lazy wire decoding across the plugin boundary.
 use anyhow::Result;
-use std::{
-    collections::HashMap,
-    sync::{Arc, LazyLock, Mutex},
-};
-use toolbox_core::CompiledDefinition;
+use std::sync::{Arc, LazyLock, Mutex};
+use toolbox_core::{CompiledDefinition, FastHashMap as HashMap};
 use toolbox_plugin::Dispatch;
 
 #[derive(Default)]
 pub struct DefCache {
-    entries: Mutex<HashMap<(String, u32), Arc<CompiledDefinition>>>,
+    entries: Mutex<HashMap<u32, HashMap<Box<str>, Arc<CompiledDefinition>>>>,
 }
 
 impl DefCache {
@@ -20,12 +17,23 @@ impl DefCache {
         name: &str,
         version: u32,
     ) -> Result<Arc<CompiledDefinition>> {
-        let key = (name.to_owned(), version);
-        if let Some(def) = self.entries.lock().unwrap().get(&key).cloned() {
+        if let Some(def) = self
+            .entries
+            .lock()
+            .unwrap()
+            .get(&version)
+            .and_then(|by_name| by_name.get(name))
+            .cloned()
+        {
             return Ok(def);
         }
         let def = compile(dispatch, name, version)?;
-        self.entries.lock().unwrap().insert(key, def.clone());
+        self.entries
+            .lock()
+            .unwrap()
+            .entry(version)
+            .or_default()
+            .insert(name.into(), def.clone());
         Ok(def)
     }
 }
@@ -65,4 +73,11 @@ pub fn standard(
     let def = compile(dispatch, name, version)?;
     STANDARD_DEFS.lock().unwrap().insert(key, def.clone());
     Ok(def)
+}
+
+/// Clears cached standard compiled definitions once no live sessions remain.
+pub fn clear_standard_cache() {
+    let mut defs = STANDARD_DEFS.lock().unwrap();
+    defs.clear();
+    defs.shrink_to_fit();
 }

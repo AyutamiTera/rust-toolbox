@@ -6,7 +6,7 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookFilter, HookOptions, ParsedHookOutcome, RawHookOutcome,
+    Dispatch, FieldValue, HookFilter, HookOptions, RawHookOutcome,
 };
 
 const ID: &str = "salt-remover";
@@ -30,13 +30,24 @@ fn install(
     let settings = services.settings.get(ID)?;
 
     let gate = settings.clone();
-    runtime.hook_parsed(owner, dispatch, "S_SYSTEM_MESSAGE", 1, LAST, move |dispatch, event, _, _| {
-        let salty = |message: &str| {
-            dispatch.parse_system_message(message).is_ok_and(|message| MESSAGES.contains(&message.id.as_str()))
+    runtime.hook_lazy_readonly(owner, dispatch, "S_SYSTEM_MESSAGE", 1, LAST, move |dispatch, view, _, _| {
+        if !gate.enabled("enabled") {
+            return None;
+        }
+        let msg_owned;
+        let message = if let Some(msg) = view.flat_header().and_then(|h| h.string("message")) {
+            msg_owned = msg;
+            msg_owned.as_str()
+        } else {
+            match view.parsed(dispatch).ok().and_then(|e| e.get("message")) {
+                Some(FieldValue::String(s)) => s.as_str(),
+                _ => return None,
+            }
         };
-        match event.get("message") {
-            Some(FieldValue::String(message)) if gate.enabled("enabled") && salty(message) => ParsedHookOutcome::Silenced,
-            _ => ParsedHookOutcome::Pass,
+        if dispatch.parse_system_message(message).is_ok_and(|message| MESSAGES.contains(&message.id.as_str())) {
+            Some(false)
+        } else {
+            None
         }
     })?;
     let gate = settings.clone();
@@ -44,9 +55,15 @@ fn install(
         if gate.enabled("enabled") { RawHookOutcome::Silenced } else { RawHookOutcome::Pass }
     })?;
     let gate = settings.clone();
-    runtime.hook_parsed(owner, dispatch, "S_CREST_MESSAGE", 2, LAST, move |_, event, _, _| {
-        let hidden = event.get("type").and_then(FieldValue::as_u64) == Some(6) && gate.enabled("enabled");
-        if hidden { ParsedHookOutcome::Silenced } else { ParsedHookOutcome::Pass }
+    runtime.hook_lazy_readonly(owner, dispatch, "S_CREST_MESSAGE", 2, LAST, move |dispatch, view, _, _| {
+        if !gate.enabled("enabled") {
+            return None;
+        }
+        let kind = view
+            .flat_header()
+            .and_then(|h| h.u64("type"))
+            .or_else(|| view.parsed(dispatch).ok().and_then(|e| e.get("type").and_then(FieldValue::as_u64)));
+        if kind == Some(6) { Some(false) } else { None }
     })?;
     let switch = settings.clone();
     runtime.register_command(owner, &["salt"], move |_, dispatch, args| {

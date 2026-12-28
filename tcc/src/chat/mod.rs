@@ -253,6 +253,11 @@ fn joined(t: &mut Tcc, index: usize, id: u32, name: &str) {
     windows::touch(t);
 }
 
+pub(crate) fn on_settings_reloaded(t: &mut Tcc) {
+    t.chat.started = false;
+    windows::start(t);
+}
+
 fn on_event(t: &mut Tcc, event: &Event) {
     match event {
         Event::DbLoaded => windows::start(t),

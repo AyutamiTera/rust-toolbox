@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod app_icon;
 mod desktop_ui;
+mod broker_window;
 mod edge_window;
 mod elevation;
 mod game_menu;
@@ -188,6 +189,18 @@ fn main() {
         if let Err(error) = toolbox_native::profile::init_demo(&root) {
             show_error(&format!("{error:#}"));
             return;
+        }
+    }
+    if render.is_none() {
+        match toolbox_native::instance::Instance::claim(&root) {
+            Ok(Some(instance)) => {
+                std::thread::spawn(move || while instance.asked() { tray::restore() });
+            }
+            Ok(None) => return,
+            Err(error) => {
+                show_error(&format!("{error:#}"));
+                return;
+            }
         }
     }
     let controller = match Controller::open(&root) {

@@ -151,6 +151,7 @@ impl Shared {
         let mut data = self.data.lock().unwrap();
         data.caching = false;
         data.cache.clear();
+        data.cache.shrink_to_fit();
         data.bytes = 0;
     }
 }

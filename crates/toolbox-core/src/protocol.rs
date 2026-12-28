@@ -84,14 +84,12 @@ pub fn parse_def_text(content: &str) -> Vec<DefField> {
             depth += 1;
             rest = stripped.trim_start();
         }
-        let tokens: Vec<&str> = rest.split_whitespace().collect();
-        if tokens.len() >= 2 {
-            let field_type = tokens[0].to_string();
-            let name = tokens[1].to_string();
+        let mut tokens = rest.split_whitespace();
+        if let (Some(field_type), Some(name)) = (tokens.next(), tokens.next()) {
             fields.push(DefField {
                 depth,
-                name,
-                field_type,
+                name: name.to_string(),
+                field_type: field_type.to_string(),
             });
         }
     }
@@ -105,18 +103,28 @@ pub fn parse_opcode_map_text(content: &str) -> Result<BTreeMap<String, u16>> {
         if line.is_empty() {
             continue;
         }
-        let parts: Vec<&str> = line.split('=').map(|s| s.trim()).collect();
-        let tokens: Vec<&str> = if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty()
-        {
-            parts
+        let (name_str, code_str) = if let Some((left, right)) = line.split_once('=') {
+            if right.contains('=') {
+                bail!("Malformed opcode map line {}: {}", idx + 1, raw_line);
+            }
+            let l = left.trim();
+            let r = right.trim();
+            if l.is_empty() || r.is_empty() {
+                let mut ws = line.split_whitespace();
+                let (Some(a), Some(b), None) = (ws.next(), ws.next(), ws.next()) else {
+                    bail!("Malformed opcode map line {}: {}", idx + 1, raw_line);
+                };
+                (a, b)
+            } else {
+                (l, r)
+            }
         } else {
-            line.split_whitespace().collect()
+            let mut ws = line.split_whitespace();
+            let (Some(a), Some(b), None) = (ws.next(), ws.next(), ws.next()) else {
+                bail!("Malformed opcode map line {}: {}", idx + 1, raw_line);
+            };
+            (a, b)
         };
-        if tokens.len() != 2 {
-            bail!("Malformed opcode map line {}: {}", idx + 1, raw_line);
-        }
-        let name = tokens[0].to_string();
-        let code_str = tokens[1];
         let code = if let Some(hex) = code_str
             .strip_prefix("0x")
             .or_else(|| code_str.strip_prefix("0X"))
@@ -128,7 +136,7 @@ pub fn parse_opcode_map_text(content: &str) -> Result<BTreeMap<String, u16>> {
                 .parse::<u16>()
                 .with_context(|| format!("Invalid opcode number on line {}", idx + 1))?
         };
-        map.insert(name, code);
+        map.insert(name_str.to_string(), code);
     }
     Ok(map)
 }

@@ -780,6 +780,11 @@ pub struct Skill {
     pub icon: SharedStr,
 }
 pub fn remove_level(name: &str) -> String {
+    if !name.as_bytes().contains(&b' ')
+        || !name.bytes().any(|b| matches!(b, b'I' | b'V' | b'X'))
+    {
+        return name.into();
+    }
     for level in [
         " I", " II", " III", " IV", " V", " VI", " VII", " VIII", " IX", " X", " XI", " XII",
         " XIII", " XIV", " XV", " XVI", " XVII", " XVIII", " XIX", " XX",

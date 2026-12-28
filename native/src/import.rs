@@ -202,6 +202,9 @@ fn details(info: &toolbox_core::ModInfo) -> crate::desktop::ModDetails {
         details.name = crate::achievements::NAME.into();
         details.settings = true;
     }
+    if info.name == crate::broker_checker::ID {
+        details.settings = true;
+    }
     details
 }
 
@@ -215,13 +218,15 @@ fn tcc(staging: &Path, info: &toolbox_core::ModInfo, source: &Path) -> Result<(M
     let mut files_seen = vec![];
     for path in files(source)? {
         let relative = path.strip_prefix(source)?.to_string_lossy().replace('\\', "/");
-        let own = relative == crate::tcc::FILE || relative.starts_with("resources/config/") || relative == "resources/data/dungeon-defs.tsv"
-            || relative == "resources/data/monsters/monsters-override.xml";
+        let lower = relative.to_ascii_lowercase();
+        let own = lower == crate::tcc::FILE || lower.starts_with("resources/config/") || lower == "resources/data/dungeon-defs.tsv"
+            || lower == "resources/data/monsters/monsters-override.xml";
         if !own {
             continue;
         }
+        let dest = if lower == crate::tcc::FILE { crate::tcc::FILE } else { relative.as_str() };
         let bytes = fs::read(&path)?;
-        write(&target.join(&relative), &bytes)?;
+        write(&target.join(dest), &bytes)?;
         files_seen.push(FileRecord { path: relative, sha256: digest(&bytes), bytes: bytes.len() as u64, category: "settings".into(), disposition: "copied-data".into() });
     }
     write(&target.join("config.json"), &serde_json::to_vec_pretty(&json!({"enabled": module.enabled}))?)?;
@@ -291,7 +296,10 @@ fn module(
         // The original writes launch.log next to its code at every game launch, and data/selected.gpk
         // (through a temporary file) when the colors in config.json change; both are rebuilt.
         let runtime_log = info.name == crate::ninja_skill_effects::ID
-            && (relative == "launch.log" || relative.starts_with("data/selected.gpk"));
+            && (relative == "launch.log" || relative.starts_with("data/selected.gpk"))
+            // Its recordings, and the pages of its old window.
+            || info.name == crate::broker_checker::ID
+                && (relative.starts_with("logs/") || relative.ends_with(".html") || relative.ends_with(".css"));
         let is_metadata = relative.starts_with(".git/")
             || runtime_log
             || relative == ".git"
@@ -455,11 +463,14 @@ fn module(
             write(&file, &serde_json::to_vec_pretty(&crate::achievements::settings_file())?)?;
         }
     }
+    if info.name == crate::broker_checker::ID {
+        write(&staging.join("modules").join(&info.name).join("config.json"), crate::broker_checker::SETTINGS.as_bytes())?;
+    }
     code_hashes.sort();
     settings_hashes.sort();
     let mut dependencies = info.dependencies.clone();
     if matches!(info.name.as_str(), "ping-remover-legacy" | "lotus-cycle" | "true-everful-nostrum" | "party-deaths-notifier"
-        | "warrior-scythe-counter" | "warrior-edge-ui" | "preset-switch")
+        | "warrior-scythe-counter" | "warrior-edge-ui" | "preset-switch" | "skill-direction-warrior" | "broker-checker" | "no-more-auras")
         && !dependencies.iter().any(|id| id == "tera-game-state")
     {
         dependencies.push("tera-game-state".into());
@@ -892,7 +903,7 @@ mod tests {
         let old = temp.path().join("TCC");
         for (file, text) in [
             ("module.json", r#"{"name":"TCC","author":"Foglio","options":{"cliName":"TCC"}}"#), ("index.js", "exports.x = 1"), ("TCC.exe", "MZ"),
-            ("tcc-settings.json", r#"{"FlightGaugeWindowSettings":{"Enabled":false}}"#), ("resources/config/skills/warrior-skills.json", "{}"),
+            ("TCC-settings.json", r#"{"FlightGaugeWindowSettings":{"Enabled":false}}"#), ("resources/config/skills/warrior-skills.json", "{}"),
             ("resources/data/items/items-EU-EN.tsv", "1\ta"), ("client/gpk/x64/S1UI_Chat2.gpk", "x"),
         ] {
             write(&old.join(file), text.as_bytes()).unwrap();
@@ -907,7 +918,7 @@ mod tests {
         let (id, details) = install_local_native(&root, &old).unwrap();
         assert_eq!((id.as_str(), details.name.as_str()), ("tcc", "TCC"));
         let new = root.join("modules/tcc");
-        assert_eq!(fs::read_to_string(new.join("tcc-settings.json")).unwrap(), fs::read_to_string(old.join("tcc-settings.json")).unwrap());
+        assert_eq!(fs::read_to_string(new.join("tcc-settings.json")).unwrap(), fs::read_to_string(old.join("TCC-settings.json")).unwrap());
         assert!(new.join("resources/config/skills/warrior-skills.json").is_file());
         for left in ["TCC.exe", "index.js", "resources/data/items/items-EU-EN.tsv", "client"] {
             assert!(!new.join(left).exists(), "{left}");

@@ -91,7 +91,8 @@ pub fn register(window: &gpui::Window, stay_on_top: bool) {
         let mut covered = false;
         // The checks draw windows that are never shown.
         if Handle(window).is_visible() {
-            follow(window, &mut covered, stay_on_top, None);
+            let snap = ForegroundSnapshot::capture();
+            follow_with(&snap, window, &mut covered, stay_on_top, None);
         }
         covered
     });
@@ -133,23 +134,70 @@ fn is_hidden(covered: bool, front: Front, idle: Option<Idle>) -> bool {
         (Some(idle), _) => idle.hidden || !idle.hovered,
     }
 }
-fn follow(window: isize, covered: &mut bool, stay_on_top: bool, idle_hovered: Option<bool>) {
-    use windows_sys::Win32::{Graphics::Gdi::*, System::Threading::GetCurrentProcessId, UI::WindowsAndMessaging::*};
-    let front = unsafe {
-        let front = GetForegroundWindow();
-        let mut pid = 0;
-        GetWindowThreadProcessId(front, &mut pid);
-        let mut class = [0u16; 64];
-        let length = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-        let monitor = |window| MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        match () {
-            _ if front.is_null() => Front::Nothing,
-            _ if front as isize == window => Front::Itself,
-            _ if String::from_utf16_lossy(&class[..length]) == "LaunchUnrealUWindowsClient" => Front::Game,
-            _ if pid == GetCurrentProcessId() && GetWindowLongPtrW(front, GWL_EXSTYLE) & WS_EX_TOPMOST as isize != 0 => Front::OwnPopup,
-            _ => Front::Other { same_monitor: monitor(front) == monitor(window as _) },
+const GAME_CLASS_UTF16: &[u16] = &[
+    b'L' as u16, b'a' as u16, b'u' as u16, b'n' as u16, b'c' as u16, b'h' as u16,
+    b'U' as u16, b'n' as u16, b'r' as u16, b'e' as u16, b'a' as u16, b'l' as u16,
+    b'U' as u16, b'W' as u16, b'i' as u16, b'n' as u16, b'd' as u16, b'o' as u16,
+    b'w' as u16, b's' as u16, b'C' as u16, b'l' as u16, b'i' as u16, b'e' as u16,
+    b'n' as u16, b't' as u16,
+];
+struct ForegroundSnapshot {
+    front: isize,
+    own_pid: u32,
+    is_game: bool,
+    is_own_popup: bool,
+    monitor: isize,
+}
+impl ForegroundSnapshot {
+    fn capture() -> Self {
+        use windows_sys::Win32::{Graphics::Gdi::*, System::Threading::GetCurrentProcessId, UI::WindowsAndMessaging::*};
+        unsafe {
+            let own_pid = GetCurrentProcessId();
+            let front = GetForegroundWindow();
+            if front.is_null() {
+                return Self { front: 0, own_pid, is_game: false, is_own_popup: false, monitor: 0 };
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(front, &mut pid);
+            let mut class = [0u16; 64];
+            let length = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            let is_game = &class[..length] == GAME_CLASS_UTF16;
+            let is_own_popup = !is_game
+                && pid == own_pid
+                && GetWindowLongPtrW(front, GWL_EXSTYLE) & WS_EX_TOPMOST as isize != 0;
+            let monitor = if is_game || is_own_popup {
+                0
+            } else {
+                MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) as isize
+            };
+            Self { front: front as isize, own_pid, is_game, is_own_popup, monitor }
         }
-    };
+    }
+    fn front_for(&self, window: isize) -> Front {
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+        if self.front == 0 {
+            Front::Nothing
+        } else if self.front == window {
+            Front::Itself
+        } else if self.is_game {
+            Front::Game
+        } else if self.is_own_popup {
+            Front::OwnPopup
+        } else {
+            let same_monitor = self.monitor
+                == unsafe { MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST) as isize };
+            Front::Other { same_monitor }
+        }
+    }
+}
+fn follow_with(
+    snap: &ForegroundSnapshot,
+    window: isize,
+    covered: &mut bool,
+    stay_on_top: bool,
+    idle_hovered: Option<bool>,
+) {
+    let front = snap.front_for(window);
     let hidden = !Handle(window).is_visible();
     *covered = is_covered(stay_on_top, front, *covered);
     let wanted = is_hidden(*covered, front, idle_hovered.map(|hovered| Idle { hovered, hidden }));
@@ -160,18 +208,44 @@ fn follow(window: isize, covered: &mut bool, stay_on_top: bool, idle_hovered: Op
 /// Hides the meter's windows while another window on their monitor is in use, unless they stay on top.
 /// `idle` is the meter if it has nothing to show, and whether the mouse is on it: it hides either way.
 pub fn follow_game(stay_on_top: bool, idle: Option<(&gpui::Window, bool)>) {
-    use windows_sys::Win32::{System::Threading::GetCurrentProcessId, UI::WindowsAndMessaging::GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut map = overlays().lock().unwrap();
+    if map.is_empty() {
+        return;
+    }
     let idle = idle.and_then(|(window, hovered)| Some((toolbox_tcc_gui::native::handle(window)?.0, hovered)));
-    overlays().lock().unwrap().retain(|&window, covered| {
+    let snap = ForegroundSnapshot::capture();
+    map.retain(|&window, covered| {
         let mut owner = 0;
         unsafe { GetWindowThreadProcessId(window as _, &mut owner) };
-        if owner != unsafe { GetCurrentProcessId() } {
+        if owner != snap.own_pid {
             return false;
         }
-        follow(window, covered, stay_on_top, idle.filter(|idle| idle.0 == window).map(|idle| idle.1));
+        follow_with(&snap, window, covered, stay_on_top, idle.filter(|idle| idle.0 == window).map(|idle| idle.1));
         true
     });
 }
+/// Removes entries for destroyed meter windows from the Win32 style and overlay maps
+/// and releases backing capacity when no overlays remain.
+pub fn prune_closed() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+        let mut overlays_map = overlays().lock().unwrap();
+        overlays_map.retain(|&hwnd, _| unsafe { IsWindow(hwnd as _) != 0 });
+        if overlays_map.is_empty() {
+            overlays_map.shrink_to_fit();
+        }
+        drop(overlays_map);
+
+        let mut applied = applied_cache().lock().unwrap();
+        applied.retain(|&hwnd, _| unsafe { IsWindow(hwnd as _) != 0 });
+        if applied.is_empty() {
+            applied.shrink_to_fit();
+        }
+    }
+}
+
 /// Shows an overlay that may be hidden, and makes it the window in use.
 pub fn bring_up(window: &gpui::Window) {
     if let Some(handle) = toolbox_tcc_gui::native::handle(window) {

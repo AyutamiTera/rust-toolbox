@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use toolbox_core::{FieldValue, FlatField, FlatLayout, FlatReader, Vec3};
+use toolbox_core::{FieldValue, FlatField, FlatHeaderReader, FlatLayout, Vec3};
 use toolbox_plugin::{CowHookOutcome, Dispatch, PacketView};
 fn skill(event: &Value) -> u32 {
     id(&event["skill"])
@@ -38,7 +38,7 @@ pub fn install_stateless(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             if !host.kernel.settings.block() {
                 return Ok(CowHookOutcome::Pass);
             }
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_esr_target
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|t| host.kernel.library.is_me(t))
@@ -85,7 +85,7 @@ pub fn install_stateless(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
         "S_ACTION_STAGE",
         options(100., None, Some(false)),
         move |host, dispatch, view, _| {
-            let skill_id = if let Some(r) = view.flat() {
+            let skill_id = if let Some(r) = view.flat_header() {
                 if !f_stage_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -226,7 +226,7 @@ pub fn install_anti_desync(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             name,
             options(-10., Some(false), Some(false)),
             move |host, dispatch, view, _| {
-                if let Some(r) = view.flat() {
+                if let Some(r) = view.flat_header() {
                     let skill_id = f_skill
                         .and_then(|f| r.read_skill(f).map(|s| s.id).or_else(|| r.read_u32(f)))
                         .unwrap_or(0);
@@ -284,7 +284,7 @@ pub fn install_anti_desync(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             if !host.enabled(None)? {
                 return Ok(None);
             }
-            let loc = if let Some(r) = view.flat() {
+            let loc = if let Some(r) = view.flat_header() {
                 f_pl_loc.and_then(|f| r.read_vec3(f))
             } else {
                 let fields = view.parsed(dispatch)?;
@@ -309,7 +309,7 @@ pub fn install_anti_desync(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
         "S_ACTION_END",
         options(-10., Some(true), Some(false)),
         move |host, dispatch, view, _| {
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_ae_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -1056,6 +1056,16 @@ struct Cooldowns {
     fight: Fight,
     /// Remembered cooldowns that the game already shows, and when they end.
     shown: BTreeMap<u32, f64>,
+    /// When the server last put a skill, or a version of it, on cooldown.
+    started: BTreeMap<u32, f64>,
+}
+/// Whether the server already gave the cooldown of a skill used at `used`. Thunderbolt gets a shorter
+/// one right after it, which must not be mistaken for a reduction from before the cast.
+fn server_answered(host: &Host, state: &Mutex<Cooldowns>, skill: u32, used: f64) -> bool {
+    state.lock().unwrap().started.get(&(skill / 10000)).is_some_and(|time| *time > used)
+        || host.kernel.core.cooldown_snap(skill / 10000, true).is_some_and(|cd| {
+            cd.time > used && cd.source != super::state::CooldownSource::Decrease
+        })
 }
 pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
     let state = Arc::new(Mutex::new(Cooldowns::default()));
@@ -1070,7 +1080,11 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                 let cooldown = n(&event["cooldown"]);
                 if name == "S_START_COOLTIME_SKILL" && cooldown > 0. {
                     let now = host.now() as f64;
-                    let used = state.lock().unwrap().fight.used.remove(&skill);
+                    let used = {
+                        let mut state = state.lock().unwrap();
+                        state.started.insert(skill / 10000, now);
+                        state.fight.used.remove(&skill)
+                    };
                     if used.is_some_and(|used| now - used < 10_000.) {
                         let buffs = cooldown_buffs(host, skill, true);
                         let gear = host.kernel.effects.gear_key();
@@ -1144,7 +1158,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
             name,
             options(-110., Some(false), Some(false)),
             move |host, dispatch, view, _| {
-                let (skill, continued, released) = match view.flat() {
+                let (skill, continued, released) = match view.flat_header() {
                     Some(reader) => fields.read(&reader),
                     None => press_of(event_of(dispatch, view)?.as_ref()),
                 };
@@ -1208,7 +1222,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
         "S_ACTION_STAGE",
         options(100., Some(true), Some(false)),
         move |host, dispatch, view, _| {
-            let (stage_num, skill, local) = if let Some(r) = view.flat() {
+            let (stage_num, skill, local) = if let Some(r) = view.flat_header() {
                 if !f_stage_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -1269,15 +1283,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                     host.now() as f64 - host.action_stage_delay(skill) as f64;
                 let state = shared.clone();
                 let timer = host.timer(delay, move |host, dispatch| {
-                    if host
-                        .kernel
-                        .core
-                        .cooldown_snap(skill / 10000, true)
-                        .is_some_and(|cd| {
-                            cd.time > adjusted_action_time
-                                && cd.source != super::state::CooldownSource::Decrease
-                        })
-                    {
+                    if server_answered(host, &state, skill, adjusted_action_time) {
                         return Ok(());
                     }
                     let action = host.kernel.core.action_snap();
@@ -1335,14 +1341,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                 return Ok(None);
             }
             let timer = host.timer(delay, move |host, dispatch| {
-                if host
-                    .kernel
-                    .core
-                    .cooldown_snap(skill / 10000, true)
-                    .is_some_and(|cd| {
-                        cd.time > timestamp && cd.source != super::state::CooldownSource::Decrease
-                    })
-                {
+                if server_answered(host, &state, skill, timestamp) {
                     return Ok(());
                 }
                 let action = host.kernel.core.action_snap();
@@ -1503,6 +1502,7 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                         state.pending.clear();
                         state.fight = Fight::default();
                         state.shown.clear();
+                        state.started.clear();
                         (timer, gunner_timers, pending_timers)
                     };
                     host.cancel(timer);
@@ -1540,7 +1540,7 @@ impl PressFields {
         let field = |key| layout.and_then(|layout| layout.field(key));
         Self { skill: field("skill"), continued: field("continue"), press: field("press") }
     }
-    fn read(&self, reader: &FlatReader<'_>) -> (u32, bool, bool) {
+    fn read(&self, reader: &FlatHeaderReader<'_>) -> (u32, bool, bool) {
         let flag = |field: Option<FlatField>| field.and_then(|field| reader.read_bool(field));
         let skill = self.skill.and_then(|field| {
             reader.read_skill(field).map(|skill| skill.id).or_else(|| reader.read_u32(field))
@@ -1924,7 +1924,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ACTION_END",
         options(-10., Some(false), Some(false)),
         move |host, dispatch, view, _| {
-            let (event_id, event_type) = if let Some(r) = view.flat() {
+            let (event_id, event_type) = if let Some(r) = view.flat_header() {
                 if !f_ae_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -1981,7 +1981,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ACTION_END",
         options(-10., Some(true), Some(false)),
         move |host, dispatch, view, _| {
-            let (skill_type, event_id, event_type) = if let Some(r) = view.flat() {
+            let (skill_type, event_id, event_type) = if let Some(r) = view.flat_header() {
                 if !f_ae_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -2057,7 +2057,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_EACH_SKILL_RESULT",
         options(-5., None, Some(false)),
         move |host, dispatch, view, _| {
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_esr_react.and_then(|f| r.read_bool(f)).unwrap_or(false)
                     || f_esr_source
                         .and_then(|f| r.read_u64(f))
@@ -2183,7 +2183,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ACTION_STAGE",
         options(100., None, Some(false)),
         move |host, dispatch, view, _| {
-            if let Some(r) = view.flat() {
+            if let Some(r) = view.flat_header() {
                 if !f_st_gid
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|g| host.kernel.library.is_me(g))
@@ -2234,7 +2234,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
             name,
             options(100., None, Some(false)),
             move |host, dispatch, view, _| {
-                let (abnorm_id, duration) = if let Some(r) = view.flat() {
+                let (abnorm_id, duration) = if let Some(r) = view.flat_header() {
                     if !f_target
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|t| host.kernel.library.is_me(t))
@@ -2324,7 +2324,7 @@ pub fn install_crowd_control(host: &Host, dispatch: &mut Dispatch) -> Result<()>
         "S_ABNORMALITY_END",
         options(100., None, Some(false)),
         move |host, dispatch, view, _| {
-            let abnorm_id = if let Some(r) = view.flat() {
+            let abnorm_id = if let Some(r) = view.flat_header() {
                 if !f_ae_ab_target
                     .and_then(|f| r.read_u64(f))
                     .is_some_and(|t| host.kernel.library.is_me(t))
@@ -2901,7 +2901,7 @@ mod tests {
             let fields = PressFields::of(rig.host.flat_layout(&mut rig.dispatch, name).unwrap().as_deref());
             let seen = seen.clone();
             rig.host.hook_lazy_ro(&mut rig.dispatch, name, options(0., None, None), move |_, dispatch, view, _| {
-                let read = view.flat().map(|reader| fields.read(&reader));
+                let read = view.flat_header().map(|reader| fields.read(&reader));
                 let event = event_of(dispatch, view)?;
                 // Packets with lists in them always get unpacked.
                 if let Some(read) = read {

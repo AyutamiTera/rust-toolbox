@@ -11,7 +11,7 @@ use toolbox_plugin::{
     packet,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookOptions, ParsedHookOutcome,
+    Dispatch, FieldValue, HookOptions,
 };
 
 const ID: &str = "auto-loot";
@@ -51,80 +51,91 @@ fn install(
         Ok(())
     })?;
     let engine_ref = engine.clone();
-    runtime.hook_parsed(
+    runtime.hook_event(
         owner,
         dispatch,
         "S_RETURN_TO_LOBBY",
-        1,
         HookOptions::default(),
-        move |_, _, _, _| {
+        move |_, _| {
             engine_ref.state.lock().unwrap().items.clear();
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     for (name, version) in [("S_SPAWN_ME", 3), ("C_PLAYER_LOCATION", 5)] {
         let engine_ref = engine.clone();
-        runtime.hook_parsed(
+        runtime.hook_lazy_readonly(
             owner,
             dispatch,
             name,
             version,
             HookOptions::default(),
-            move |_, event, _, _| {
-                if let Some(FieldValue::Vec3(location)) = event.get("loc") {
-                    engine_ref.state.lock().unwrap().location = Some((*location).into());
+            move |dispatch, view, _, _| {
+                if let Some(loc) = view.flat_header().and_then(|h| h.vec3("loc")) {
+                    engine_ref.state.lock().unwrap().location = Some(loc.into());
+                    return None;
                 }
-                ParsedHookOutcome::Pass
+                if let Ok(event) = view.parsed(dispatch) {
+                    if let Some(FieldValue::Vec3(location)) = event.get("loc") {
+                        engine_ref.state.lock().unwrap().location = Some((*location).into());
+                    }
+                }
+                None
             },
         )?;
     }
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_SYSTEM_MESSAGE",
         1,
         HookOptions::default(),
-        |_, event, _, _| {
-            if event.get("message") == Some(&FieldValue::String("@41".into())) {
-                ParsedHookOutcome::Silenced
+        |dispatch, view, _, _| {
+            if let Some(msg) = view.flat_header().and_then(|h| h.string("message")) {
+                return if msg == "@41" { Some(false) } else { None };
+            }
+            if view.parsed(dispatch).ok().and_then(|e| e.get("message")) == Some(&FieldValue::String("@41".into())) {
+                Some(false)
             } else {
-                ParsedHookOutcome::Pass
+                None
             }
         },
     )?;
     let engine_ref = engine.clone();
-    runtime.hook_parsed(
+    runtime.hook_event(
         owner,
         dispatch,
         "C_TRY_LOOT_DROPITEM",
-        4,
         HookOptions::default(),
-        move |_, _, _, _| {
+        move |_, _| {
             if engine_ref.settings.enabled("enable")
                 && engine_ref.state.lock().unwrap().timeout.is_none()
             {
                 let delay = engine_ref.number("interval");
                 let _ = engine_ref.schedule(delay, true);
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let engine_ref = engine.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_DESPAWN_DROPITEM",
         4,
         HookOptions::default(),
-        move |_, event, _, _| {
-            if let Some(FieldValue::UInt64(id)) = event.get("gameId") {
-                engine_ref.state.lock().unwrap().items.shift_remove(id);
+        move |dispatch, view, _, _| {
+            let id = view
+                .flat_header()
+                .and_then(|h| h.u64("gameId"))
+                .or_else(|| view.parsed(dispatch).ok().and_then(|e| e.get("gameId").and_then(FieldValue::as_u64)));
+            if let Some(id) = id {
+                engine_ref.state.lock().unwrap().items.shift_remove(&id);
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let engine_ref = engine.clone();
-    runtime.hook_parsed(
+    runtime.hook_parsed_readonly(
         owner,
         dispatch,
         "S_SPAWN_DROPITEM",
@@ -171,7 +182,7 @@ fn install(
                     }
                 }
             }
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     let engine_ref = engine.clone();

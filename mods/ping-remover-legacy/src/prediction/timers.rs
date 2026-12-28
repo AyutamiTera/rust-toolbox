@@ -6,9 +6,10 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use toolbox_core::FastHashMap as HashMap;
 use toolbox_plugin::Dispatch;
 type Callback = Arc<dyn Fn(&mut Dispatch) -> Result<()> + Send + Sync>;
 struct State {
@@ -32,7 +33,7 @@ impl Queue {
             state: Mutex::new(State {
                 next: 1,
                 entries: BTreeMap::new(),
-                ids: HashMap::new(),
+                ids: HashMap::default(),
                 wake: None,
                 running: false,
                 closed: false,

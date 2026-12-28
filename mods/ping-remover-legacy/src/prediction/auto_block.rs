@@ -122,7 +122,7 @@ impl AutoBlock {
                 if host.kernel.library.job() != job {
                     return Ok(None);
                 }
-                if let Some(r) = view.flat() {
+                if let Some(r) = view.flat_header() {
                     if !f_st_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))
@@ -187,7 +187,7 @@ impl AutoBlock {
                             event["press"].as_bool(),
                             event["continue"] == true,
                         )
-                    } else if let Some(r) = view.flat() {
+                    } else if let Some(r) = view.flat_header() {
                         let skill = f_skill
                             .and_then(|f| r.read_skill(f).map(|s| s.id).or_else(|| r.read_u32(f)))
                             .unwrap_or(0);
@@ -320,7 +320,7 @@ impl AutoBlock {
                 {
                     return Ok(None);
                 }
-                let end_id = if let Some(r) = view.flat() {
+                let end_id = if let Some(r) = view.flat_header() {
                     if !f_ae_gid
                         .and_then(|f| r.read_u64(f))
                         .is_some_and(|g| host.kernel.library.is_me(g))

@@ -42,6 +42,7 @@ toolbox-mod-auto-boss-cards = { path = "../mods/auto-boss-cards", default-featur
 toolbox-mod-auto-ice-lances = { path = "../mods/auto-ice-lances", default-features = false }
 toolbox-mod-auto-pot = { path = "../mods/auto-pot", default-features = false }
 toolbox-mod-battle-notify = { path = "../mods/battle-notify", default-features = false }
+toolbox-mod-broker-checker = { path = "../mods/broker-checker", default-features = false }
 toolbox-mod-broker-watcher = { path = "../mods/broker-watcher", default-features = false }
 toolbox-mod-camera-control = { path = "../mods/camera-control", default-features = false }
 toolbox-mod-dynamic-day = { path = "../mods/dynamic-day", default-features = false }
@@ -51,12 +52,14 @@ toolbox-mod-lotus-cycle = { path = "../mods/lotus-cycle", default-features = fal
 toolbox-mod-macro-maker = { path = "../mods/macro-maker", default-features = false }
 toolbox-mod-ngsp-100 = { path = "../mods/ngsp_100", default-features = false }
 toolbox-mod-ninja-skill-effects = { path = "../mods/ninja-skill-effects", default-features = false }
+toolbox-mod-no-more-auras = { path = "../mods/no-more-auras", default-features = false }
 toolbox-mod-packet-logger = { path = "../mods/packet-logger", default-features = false }
 toolbox-mod-party-deaths-notifier = { path = "../mods/party-deaths-notifier", default-features = false }
 toolbox-mod-ping-remover-legacy = { path = "../mods/ping-remover-legacy", default-features = false }
 toolbox-mod-preset-switch = { path = "../mods/preset-switch", default-features = false }
 toolbox-mod-priest-colors = { path = "../mods/priest-colors", default-features = false }
 toolbox-mod-resistance-tracker = { path = "../mods/resistance-tracker", default-features = false }
+toolbox-mod-skill-direction-warrior = { path = "../mods/skill-direction-warrior", default-features = false }
 toolbox-mod-sorc-arcane-pulse-charge = { path = "../mods/sorc-arcane-pulse-charge", default-features = false }
 toolbox-mod-sorc-fusion-counter = { path = "../mods/sorc-fusion-counter", default-features = false }
 toolbox-mod-tcc = { path = "../mods/tcc", default-features = false }
@@ -91,6 +94,7 @@ toolbox-mod-auto-wine = { path = "../mods/auto-wine" }
 toolbox-mod-backstabs-manager = { path = "../mods/backstabs-manager" }
 toolbox-mod-barsetrum-js = { path = "../mods/barsetrum.js" }
 toolbox-mod-battle-notify = { path = "../mods/battle-notify" }
+toolbox-mod-broker-checker = { path = "../mods/broker-checker" }
 toolbox-mod-broker-watcher = { path = "../mods/broker-watcher" }
 toolbox-mod-camera-control = { path = "../mods/camera-control" }
 toolbox-mod-card-fusion = { path = "../mods/card-fusion" }
@@ -106,6 +110,7 @@ toolbox-mod-lotus-cycle = { path = "../mods/lotus-cycle" }
 toolbox-mod-macro-maker = { path = "../mods/macro-maker" }
 toolbox-mod-ngsp-100 = { path = "../mods/ngsp_100" }
 toolbox-mod-ninja-skill-effects = { path = "../mods/ninja-skill-effects" }
+toolbox-mod-no-more-auras = { path = "../mods/no-more-auras" }
 toolbox-mod-no-more-delayed-buffs = { path = "../mods/no-more-delayed-buffs" }
 toolbox-mod-no-more-motes = { path = "../mods/no-more-motes" }
 toolbox-mod-nomoreinventorylag-master = { path = "../mods/nomoreinventorylag-master" }
@@ -117,6 +122,7 @@ toolbox-mod-preset-switch = { path = "../mods/preset-switch" }
 toolbox-mod-priest-colors = { path = "../mods/priest-colors" }
 toolbox-mod-resistance-tracker = { path = "../mods/resistance-tracker" }
 toolbox-mod-salt-remover = { path = "../mods/salt-remover" }
+toolbox-mod-skill-direction-warrior = { path = "../mods/skill-direction-warrior" }
 toolbox-mod-sorc-arcane-pulse-charge = { path = "../mods/sorc-arcane-pulse-charge" }
 toolbox-mod-sorc-fusion-counter = { path = "../mods/sorc-fusion-counter" }
 toolbox-mod-tcc = { path = "../mods/tcc" }

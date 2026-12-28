@@ -11,14 +11,15 @@ use toolbox_plugin::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
+use toolbox_plugin::{FastHashMap as HashMap, FastHashSet as HashSet};
 use toolbox_input::{self as input, Binding, Event, Gesture, Session};
+mod late;
 mod priest;
 struct State {
     skill_keys: skill_keys::Trace,
@@ -46,6 +47,7 @@ struct State {
     /// Repeaters the input thread was given. A dead one has ended.
     independent_repeats: HashMap<String, std::sync::Weak<()>>,
     hook_observes_chat: bool,
+    late: late::Late,
 }
 pub(super) struct Engine {
     state: Mutex<State>,
@@ -129,11 +131,11 @@ impl Engine {
                 debug: false,
                 abnormal_debug: false,
                 generation: 0,
-                timers: HashSet::new(),
-                physical_repeaters: HashMap::new(),
-                cooldowns: HashMap::new(),
+                timers: HashSet::default(),
+                physical_repeaters: HashMap::default(),
+                cooldowns: HashMap::default(),
                 last_cast: Arc::new(AtomicU32::new(0)),
-                emulated: HashMap::new(),
+                emulated: HashMap::default(),
                 last_time: None,
                 last_speed: None,
                 repeater_enabled: !toolbox_plugin::settings::truthy(&config["repeaterStartSuspended"]),
@@ -141,8 +143,9 @@ impl Engine {
                     !toolbox_plugin::settings::truthy(&config["repeaterStartSuspended"]),
                 )),
                 repeater_gen: Arc::new(AtomicU64::new(0)),
-                independent_repeats: HashMap::new(),
+                independent_repeats: HashMap::default(),
                 hook_observes_chat: false,
+                late: Default::default(),
             }),
             root: root.to_owned(),
             config,
@@ -188,6 +191,7 @@ impl Engine {
             state.repeater_gen.fetch_add(1, Ordering::AcqRel);
             state.independent_repeats.clear();
             state.physical_repeaters.clear();
+            state.late.stop(reset);
             if reset {
                 self.chat_box.close();
                 state.definition = None;
@@ -494,7 +498,8 @@ impl Engine {
         action: &Value,
         trigger: Option<&Value>,
         trigger_key: Option<u16>,
-    ) -> Result<()> {
+        late: bool,
+    ) -> Result<Option<late::Job>> {
         let aspd = self.library.player_number("aspd");
         let divisor = if action["fixedDelay"] == true {
             1.0
@@ -511,65 +516,14 @@ impl Engine {
         } else {
             0.0
         } / divisor;
-        let now = (self.clock)();
-        let state = self.state.lock().unwrap();
-        for (key, require) in [
-            ("enableIfSkillCooldown", true),
-            ("disableIfSkillCooldown", false),
-        ] {
-            if !toolbox_plugin::settings::truthy(&action[key]) {
-                continue;
-            }
-            for skill in parsed_ids(action.get(key)) {
-                let active = state
-                    .cooldowns
-                    .get(&skill)
-                    .is_some_and(|(start, cooldown)| {
-                        (now as f64 - *start as f64) < *cooldown - delay
-                    });
-                if active != require {
-                    return Ok(());
-                }
-            }
-        }
-        for (key, require) in [
-            ("enableIfAbnormality", true),
-            ("disableIfAbnormality", false),
-        ] {
-            if !toolbox_plugin::settings::truthy(&action[key]) {
-                continue;
-            }
-            for id in parsed_ids(action.get(key)) {
-                let remaining = self
-                    .model
-                    .me
-                    .abnormality(id)
-                    .map(|(_, remaining)| remaining as f64);
-                if require {
-                    if remaining.is_none_or(|remaining| remaining < delay) {
-                        return Ok(());
-                    }
-                } else if remaining.is_some_and(|remaining| remaining >= delay) {
-                    return Ok(());
-                }
-            }
-        }
-        if let Some(combat) = action["inCombat"].as_bool() {
-            if combat != self.model.me.in_combat() {
-                return Ok(());
-            }
-        }
         if let Some(trigger) = trigger {
             let sub = num(trigger["skill"].get("id")) % 100.0;
-            let subs: Vec<_> = list(action.get("skillSubId"))
-                .iter()
-                .filter(|value| !toolbox_plugin::js_number::number(value).is_nan())
-                .map(|value| toolbox_plugin::js_number::parse_int(&js_string(value), None))
-                .collect();
+            let subs = late::subs(action);
             if !subs.is_empty() && !subs.contains(&sub) {
-                return Ok(());
+                return Ok(None);
             }
         }
+        let state = self.state.lock().unwrap();
         let definition = state
             .definition
             .clone()
@@ -577,8 +531,13 @@ impl Engine {
         let last = state.last_cast.clone();
         drop(state);
         let Some(binding) = definition.key_for(action)? else {
-            return Ok(());
+            return Ok(None);
         };
+        let block = trigger.is_some() && self.is_block(&definition, action, &binding, delay);
+        let late = late || block;
+        if !late && !self.planned_conditions(action, delay)? {
+            return Ok(None);
+        }
         let action = action.clone();
         let kind = action["action"]
             .as_str()
@@ -616,6 +575,9 @@ impl Engine {
             None
         };
         match kind.as_str() {
+            "keytap" | "keyrepeat" if late => {
+                return Ok(Some(self.late_job(action, binding, delay, trigger.is_some(), block, stop, keep_alive)));
+            }
             "keytap" => {
                 self.timer(delay, None, move |engine, _, _| {
                     if stop.as_ref().is_some_and(|(base, last)| last.load(Ordering::Acquire) != *base) {
@@ -651,7 +613,70 @@ impl Engine {
                 .chat
                 .log(&format!("Unknown action {}", js_string(&action["action"]))),
         }
-        Ok(())
+        Ok(None)
+    }
+    /// Whether the conditions of an action will be true after its delay, as far as is known now.
+    fn planned_conditions(&self, action: &Value, delay: f64) -> Result<bool> {
+        let now = (self.clock)();
+        let state = self.state.lock().unwrap();
+        for (key, require) in [
+            ("enableIfSkillCooldown", true),
+            ("disableIfSkillCooldown", false),
+        ] {
+            if !toolbox_plugin::settings::truthy(&action[key]) {
+                continue;
+            }
+            for skill in parsed_ids(action.get(key)) {
+                let active = state
+                    .cooldowns
+                    .get(&skill)
+                    .is_some_and(|(start, cooldown)| {
+                        (now as f64 - *start as f64) < *cooldown - delay
+                    });
+                if active != require {
+                    return Ok(false);
+                }
+            }
+        }
+        for (key, require) in [
+            ("enableIfAbnormality", true),
+            ("disableIfAbnormality", false),
+        ] {
+            if !toolbox_plugin::settings::truthy(&action[key]) {
+                continue;
+            }
+            for id in parsed_ids(action.get(key)) {
+                let remaining = self
+                    .model
+                    .me
+                    .abnormality(id)
+                    .map(|(_, remaining)| remaining as f64);
+                if require {
+                    if remaining.is_none_or(|remaining| remaining < delay) {
+                        return Ok(false);
+                    }
+                } else if remaining.is_some_and(|remaining| remaining >= delay) {
+                    return Ok(false);
+                }
+            }
+        }
+        if let Some(combat) = action["inCombat"].as_bool() {
+            if combat != self.model.me.in_combat() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    /// Starts the actions of a key or a cast. True if the cast has to be watched for them.
+    fn run(self: &Arc<Self>, actions: &[Value], trigger: Option<&Value>, key: Option<u16>) -> Result<bool> {
+        let late = actions.iter().any(late::needed);
+        let mut jobs = Vec::new();
+        for action in actions {
+            jobs.extend(self.action(action, trigger, key, late)?);
+        }
+        let any = !jobs.is_empty();
+        self.plan(jobs)?;
+        Ok(any)
     }
     pub fn stage(
         self: &Arc<Self>,
@@ -669,6 +694,9 @@ impl Engine {
         // Ping Remover's block cancels are not casts either. The player's own block is
         // already known from its predicted stage.
         if !fake && skill / 10000 == 2 && self.lancer_blocks_predicted.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if !fake && event["stage"] == 0 && self.cast_confirmed(skill, &event)? {
             return Ok(());
         }
         let actions = {
@@ -711,8 +739,12 @@ impl Engine {
                 .and_then(|definition| definition.skills.get(&(skill / 10000).to_string()).cloned())
                 .unwrap_or_default()
         };
-        for action in actions {
-            self.action(&action, Some(&event), None)?;
+        self.cast_started(skill, event["id"].as_u64().unwrap_or(0), fake);
+        if self.run(&actions, Some(&event), None)? {
+            self.cast_used();
+            if !fake {
+                self.correct_blocks(skill, &event)?;
+            }
         }
         Ok(())
     }
@@ -882,12 +914,8 @@ impl Engine {
             };
             (actions, repeaters)
         };
-        for action in actions {
-            if event.repeat && toolbox_plugin::settings::truthy(&action["stopOnRelease"]) {
-                continue;
-            }
-            self.action(&action, None, Some(event.code))?;
-        }
+        let actions: Vec<_> = actions.into_iter().filter(|action| !(event.repeat && toolbox_plugin::settings::truthy(&action["stopOnRelease"]))).collect();
+        self.run(&actions, None, Some(event.code))?;
         self.start_repeaters(repeaters, event.repeat)
     }
     /// `held` keys were pressed earlier, so they may be repeating already.
@@ -1105,7 +1133,7 @@ impl Engine {
         Ok(())
     }
     pub fn initial_load(self: &Arc<Self>) -> Result<()> {
-        if self.game.snapshot().state == toolbox_plugin::game::State::Ingame
+        if self.game.state() == toolbox_plugin::game::State::Ingame
             && self.state.lock().unwrap().file.is_none()
         {
             self.load(None)?;
@@ -1143,7 +1171,7 @@ mod tests {
     impl FakeSession {
         fn new(use_native_repeat: bool) -> Arc<Self> {
             Arc::new(Self {
-                down: Mutex::new(HashSet::new()),
+                down: Mutex::new(HashSet::default()),
                 taps: Mutex::new(Vec::new()),
                 repeats: Mutex::new(Vec::new()),
                 use_native_repeat,
@@ -1262,8 +1290,8 @@ mod tests {
             }),
             settings: bank,
             random,
-            labels: HashMap::new(),
-            reloadable: HashSet::new(),
+            labels: std::collections::HashMap::new(),
+            reloadable: std::collections::HashSet::new(),
             ping_cache: Default::default(),
         };
         let engine = Engine::new(

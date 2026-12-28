@@ -2,7 +2,6 @@
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -10,7 +9,8 @@ use toolbox_plugin::{
     chat::Chat,
     ports::{Millis, Port, Services},
     runtime::{Owner, Runtime},
-    Dispatch, FieldValue, HookFilter, HookOptions, ParsedHookOutcome, RawHookOutcome,
+    Dispatch, FastHashMap as HashMap, FastHashSet as HashSet, FieldValue, HookFilter, HookOptions,
+    RawHookOutcome,
 };
 
 struct Pocket {
@@ -43,28 +43,36 @@ fn install(
         game_id: None,
         rebuilding: false,
         suppressed: None,
-        containers: HashMap::new(),
+        containers: HashMap::default(),
     }));
     let reset = cache.clone();
-    runtime.hook_parsed(
+    runtime.hook_lazy_readonly(
         owner,
         dispatch,
         "S_LOGIN",
         14,
         HookOptions::default(),
-        move |_, event, _, _| {
+        move |dispatch, view, _, _| {
+            let gid = view
+                .flat_header()
+                .and_then(|h| h.u64("gameId"))
+                .or_else(|| {
+                    view.parsed(dispatch).ok().and_then(|event| {
+                        event.get("gameId").and_then(|field| {
+                            if let FieldValue::UInt64(id) = field {
+                                Some(*id)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                });
             let mut cache = reset.lock().unwrap();
-            cache.game_id = event.get("gameId").and_then(|field| {
-                if let FieldValue::UInt64(id) = field {
-                    Some(*id)
-                } else {
-                    None
-                }
-            });
+            cache.game_id = gid;
             cache.containers.clear();
             cache.rebuilding = false;
             cache.suppressed = None;
-            ParsedHookOutcome::Pass
+            None
         },
     )?;
     runtime.hook_raw(
@@ -114,7 +122,7 @@ fn install(
                         money,
                         pockets: num_pockets,
                         learning: true,
-                        entries: HashMap::new(),
+                        entries: HashMap::default(),
                     });
                 let changed = !container.learning
                     && (container.money != money || container.pockets != num_pockets);
@@ -126,7 +134,7 @@ fn install(
                         .or_insert_with(|| Pocket {
                             length,
                             count,
-                            fingerprints: HashSet::new(),
+                            fingerprints: HashSet::default(),
                         });
                     let fingerprint: [u8; 32] = Sha256::digest(data).into();
                     if container.learning {

@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::collections::HashSet;
+use toolbox_plugin::FastHashSet as HashSet;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Motion {
@@ -214,9 +214,9 @@ mod tests {
                 "talents":{"5":{"2":{"type":218,"withAbnormal":12,"value":0.2}}}
             }),
             abnormalities: &[12],
-            passives: &HashSet::from([15]),
+            passives: &[15].into_iter().collect(),
             talents: &std::collections::BTreeMap::from([(5, 2)]),
-            polishing: &HashSet::new(),
+            polishing: &HashSet::default(),
         };
         let motion = effects
             .motion(
