@@ -125,6 +125,13 @@ pub fn cursor() -> (i32, i32) {
     unsafe { GetCursorPos(&mut point); }
     (point.x, point.y)
 }
+/// Whether there is a mouse pointer. The game hides it while the mouse turns the camera.
+pub fn cursor_shown() -> bool {
+    if quiet_cursor().is_some() { return true; }
+    let mut info: CURSORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+    unsafe { GetCursorInfo(&mut info) == 0 || info.flags != 0 }
+}
 pub fn left_button_down() -> bool { unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 } }
 /// The screen (without leaving room for the taskbar) that shows most of this place.
 pub fn screen_at(x: i32, y: i32) -> Rect { unsafe { monitor(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST)) } }

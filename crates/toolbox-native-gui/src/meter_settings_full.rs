@@ -15,7 +15,7 @@ use std::{
 };
 use toolbox_native::{
     frontend::Controller,
-    shinra::{presentation::Metric, ExportKind, Preferences},
+    shinra::{preferences::IconShape, presentation::Metric, ExportKind, Preferences},
 };
 fn icon(name: &str, pixels: f32, tint: u32) -> gpui::Svg {
     crate::meter::icon(&format!("settings-{name}"), pixels, tint)
@@ -415,6 +415,7 @@ impl MeterSettings {
                         0.01,
                         enabled,
                     ),
+                    Action("popup-shape", "Picture shape", enabled),
                     Action("events", "Edit alerts", enabled),
                     Action("test-alert", "Test alert", enabled),
                 ]
@@ -1203,6 +1204,23 @@ impl MeterSettings {
                             }
                         })),
                 )
+                .into_any_element(),
+            Field::Action("popup-shape", label, enabled) => row
+                .id("popup-shape")
+                .when(!enabled, |element| element.opacity(0.45))
+                .child(div().flex_1().child(label))
+                .child(theme::segments(1.).children(IconShape::ALL.map(|shape| {
+                    let name = format!("{shape:?}");
+                    let selected = self.draft.advanced.popup_icon_shape == shape;
+                    theme::segment(gpui::SharedString::from(format!("shape-{name}")), selected, 1.)
+                        .debug_selector(|| format!("shape-{name}"))
+                        .child(name.clone())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if enabled {
+                                view.set("advanced.popup_icon_shape", serde_json::json!(shape), cx);
+                            }
+                        }))
+                })))
                 .into_any_element(),
             Field::Action(action, label, enabled) => div()
                 .mt(px(10.))

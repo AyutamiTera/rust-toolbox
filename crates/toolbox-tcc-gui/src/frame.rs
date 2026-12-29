@@ -96,6 +96,10 @@ pub(crate) fn open<W: Widget>(id: WindowId, cx: &mut App) -> anyhow::Result<Opti
         })),
     }))
 }
+/// A move to nowhere ends everything that shows while the mouse is over it.
+pub(crate) fn mouse_left(window: &mut Window, cx: &mut App) {
+    window.dispatch_event(MouseMoveEvent { position: point(px(-9999.), px(-9999.)), ..Default::default() }.to_platform_input(), cx);
+}
 /// `OnClickThruModeChanged`.
 fn takes_mouse(t: &Tcc, id: WindowId) -> bool {
     // While something is set up in the window, or the shortcut made the chat clickable, it always listens.
@@ -132,6 +136,10 @@ impl<W: Widget> Frame<W> {
                     (place.x, place.y) = ((1. - w / screen.w as f64) / 2., (1. - h / screen.h as f64) / 2.);
                 }));
                 self.place_again(window, cx);
+            }
+            Command::MouseLeft => if !self.dragging {
+                // Once this update is over: the listeners need the frame.
+                cx.defer_in(window, |_, window, cx| window.defer(cx, mouse_left));
             }
             Command::Close => { hub::forget(self.id, cx); window.remove_window(); }
         }

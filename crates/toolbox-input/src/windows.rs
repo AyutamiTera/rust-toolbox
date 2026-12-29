@@ -343,7 +343,9 @@ impl Shared {
     }
     fn send(&self, binding: &Binding, gesture: Gesture) -> Result<bool> {
         let _delivery = self.delivery.lock().unwrap();
-        if self.closed.load(Ordering::Acquire) || !focus(self.pid) {
+        // What was pressed here is released even after a switch to another window.
+        let ours = gesture == Gesture::Up && self.owned.lock().unwrap().contains_key(&binding.key.code);
+        if self.closed.load(Ordering::Acquire) || !(ours || focus(self.pid)) {
             return Ok(false);
         }
         let mask = self.physical.modifiers();

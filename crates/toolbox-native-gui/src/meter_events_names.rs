@@ -454,7 +454,8 @@ pub fn summary(rule: &Rule, names: &Names, class: &str) -> Summary {
     let mut does: Vec<String> = Vec::new();
     for action in &rule.actions {
         if shows_message(action) {
-            does.push("show a message".into());
+            let text = action.title.trim().is_empty() && action.body.trim().is_empty();
+            does.push(if text { "show only the picture" } else { "show a message" }.into());
         }
         match &action.sound {
             Some(Sound::Speech { text, .. }) if rule.trigger == Trigger::Afk && text.contains("{afk_") => {
@@ -488,7 +489,7 @@ fn dragon_strength(rule: &Rule) -> Option<&'static str> {
     }
 }
 pub fn shows_message(action: &Notify) -> bool {
-    !action.title.is_empty() || !action.body.is_empty()
+    action.is_shown()
 }
 
 #[cfg(test)]

@@ -49,6 +49,9 @@ struct State {
     hook_observes_chat: bool,
     late: late::Late,
 }
+/// The time between two presses of a held key, and how long a click lasts. The game looks at its
+/// keys once per picture: more often only fills its queue, and it goes on after the key was let go.
+const REPEAT_MS: u64 = 5;
 pub(super) struct Engine {
     state: Mutex<State>,
     root: PathBuf,
@@ -448,6 +451,8 @@ impl Engine {
                 binding: binding.clone(),
                 duration: std::time::Duration::from_millis(toolbox_plugin::js_number::timeout(num(Some(&duration)))),
                 interval: std::time::Duration::from_millis(toolbox_plugin::js_number::timeout(num(Some(&interval))).max(1)),
+                press: std::time::Duration::ZERO,
+                held: None,
                 stop_on_cast: stop.clone(),
                 keep_alive: keep_alive.clone(),
                 pause: None,
@@ -922,20 +927,25 @@ impl Engine {
     fn start_repeaters(self: &Arc<Self>, repeaters: Vec<Binding>, held: bool) -> Result<()> {
         for binding in repeaters {
             let key = binding.source_name();
-            let (input, flag, gen_counter, expected_gen, running) = {
+            let (input, flag, gen_counter, expected_gen, running, (target, pause)) = {
                 let state = self.state.lock().unwrap();
+                let options = state.definition.as_ref().and_then(|definition| definition.repeat_as.get(&key));
                 (
                     state.input.clone(),
                     state.repeater_flag.clone(),
                     state.repeater_gen.clone(),
                     state.repeater_gen.load(Ordering::Acquire),
                     state.independent_repeats.get(&key).is_some_and(|job| job.strong_count() > 0),
+                    options.cloned().unwrap_or_else(|| (binding.clone(), 0)),
                 )
             };
             // One that a finished fight ended is started again while its key is held.
             if held && running {
                 continue;
             }
+            let is_mouse = |key: &Binding| key.key.code < 8;
+            // Clicking types nothing into the chat box.
+            let waits_for_chat = self.pause_repeater_in_chat() && !is_mouse(&binding);
             if let Some(input) = input {
                 let check_input = input.clone();
                 let worker_generation = gen_counter.clone();
@@ -945,11 +955,13 @@ impl Engine {
                 let alive = Arc::new(());
                 let job = Arc::downgrade(&alive);
                 if input.start_repeat(input::RepeatRequest {
-                    binding: binding.clone(),
+                    binding: target.clone(),
                     duration: std::time::Duration::from_secs(3600),
-                    interval: std::time::Duration::from_millis(1),
+                    interval: std::time::Duration::from_millis(REPEAT_MS + pause),
+                    press: std::time::Duration::from_millis(if is_mouse(&target) { REPEAT_MS } else { 0 }),
+                    held: Some(key_code),
                     stop_on_cast: None,
-                    pause: self.pause_repeater_in_chat().then(|| self.chat_box.flag()),
+                    pause: waits_for_chat.then(|| self.chat_box.flag()),
                     keep_alive: Some(Arc::new(move || {
                         let _ = &alive;
                         flag.load(Ordering::Acquire)
@@ -965,9 +977,9 @@ impl Engine {
                     continue;
                 }
             }
-            let repeated = binding.clone();
+            let (held, repeated) = (binding.key.code, target.clone());
             let name = key.clone();
-            let timer = self.timer(1.0, Some(1), move |engine, _, timer| {
+            let timer = self.timer((REPEAT_MS + pause) as f64, Some(REPEAT_MS + pause), move |engine, _, timer| {
                 let input = engine.state.lock().unwrap().input.clone();
                 let Some(input) = input else {
                     engine.cancel(timer);
@@ -975,7 +987,7 @@ impl Engine {
                 };
                 if gen_counter.load(Ordering::Acquire) != expected_gen
                     || !engine.state.lock().unwrap().repeater_enabled
-                    || !input.physical_down(repeated.key.code)
+                    || !input.physical_down(held)
                     || !input.focused()
                 {
                     engine.cancel(timer);
@@ -987,7 +999,7 @@ impl Engine {
                         .remove(&name);
                     return Ok(());
                 }
-                if !engine.pause_repeater_in_chat() || !engine.chat_box.is_open() {
+                if !waits_for_chat || !engine.chat_box.is_open() {
                     input.send(&repeated, Gesture::Tap)?;
                 }
                 Ok(())
@@ -999,9 +1011,9 @@ impl Engine {
                 .insert(key, timer);
             let input = self.state.lock().unwrap().input.clone();
             if let Some(input) =
-                input.filter(|_| !self.pause_repeater_in_chat() || !self.chat_box.is_open())
+                input.filter(|_| !waits_for_chat || !self.chat_box.is_open())
             {
-                input.send(&binding, Gesture::Tap)?;
+                input.send(&target, Gesture::Tap)?;
             }
         }
         Ok(())

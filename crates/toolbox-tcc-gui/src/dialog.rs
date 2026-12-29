@@ -74,7 +74,7 @@ impl<D: Dialog> Sheet<D> {
     fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Draw | Command::Reload => cx.notify(),
-            Command::Center => {}
+            Command::Center | Command::MouseLeft => {}
             Command::Show => {
                 self.showing += 1;
                 self.opacity = Glide::at(1.);

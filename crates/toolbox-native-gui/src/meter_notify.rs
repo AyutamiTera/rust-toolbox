@@ -1,7 +1,7 @@
-use crate::meter::{color, icon, skill_image};
+use crate::meter::{color, icon};
 use crate::meter_theme as theme;
 use gpui::{
-    div, point, prelude::*, px, rgb, size, Bounds, Context, MouseButton, Window,
+    canvas, div, img, point, prelude::*, px, rgb, size, Bounds, Context, MouseButton, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use std::{
@@ -14,6 +14,7 @@ use toolbox_native::{
     frontend::Controller,
     shinra::{
         events::{Notify, Sound},
+        preferences::IconShape,
         Preferences,
     },
 };
@@ -38,7 +39,65 @@ const CARD: f32 = 50.;
 /// for a missing first one.
 fn line(notification: &Notify) -> &str {
     let text = if notification.title.is_empty() { &notification.body } else { &notification.title };
-    text.lines().next().unwrap_or("")
+    text.lines().next().unwrap_or("").trim()
+}
+/// The picture of an alert with its border. GPUI only cuts pictures to rounded boxes, so a rhomb
+/// is made of rows, each as wide as the rhomb is there.
+fn picture(name: &str, shape: IconShape, side: f32) -> gpui::Div {
+    const EDGE: u32 = 0xffe6eaf0;
+    let line = (side / 24.).max(1.5);
+    let file = gpui::SharedString::from(format!("shinra/icons/{name}.png"));
+    let empty = || icon("Svg.Events", side * 0.5, 0xff000000 | theme::ACCENT);
+    let tile = div().relative().flex_shrink_0().size(px(side));
+    let corner = match shape {
+        IconShape::Square => px(side / 12.),
+        IconShape::Circle => px(side / 2.),
+        IconShape::Rhomb => {
+            const ROWS: usize = 32;
+            let points = move |bounds: Bounds<gpui::Pixels>, inset: f32| {
+                let (c, reach) = (bounds.center(), px(side / 2. - inset));
+                [point(c.x, c.y - reach), point(c.x + reach, c.y), point(c.x, c.y + reach), point(c.x - reach, c.y)]
+            };
+            let paint = move |mut path: gpui::PathBuilder, points: [gpui::Point<gpui::Pixels>; 4], tint: gpui::Rgba, window: &mut Window| {
+                path.add_polygon(&points, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, tint);
+                }
+            };
+            let layer = |stroke: Option<f32>, tint: gpui::Rgba| {
+                canvas(|_, _, _| (), move |bounds, _, window, _| match stroke {
+                    Some(line) => paint(gpui::PathBuilder::stroke(px(line)), points(bounds, line * 0.7), tint, window),
+                    None => paint(gpui::PathBuilder::fill(), points(bounds, 0.), tint, window),
+                })
+                .absolute()
+                .inset_0()
+            };
+            let rows = (0..if name.is_empty() { 0 } else { ROWS }).map(|row| {
+                let (top, height) = (side * row as f32 / ROWS as f32, side / ROWS as f32);
+                let width = side * (1. - (2. * (row as f32 + 0.5) / ROWS as f32 - 1.).abs());
+                let left = (side - width) / 2.;
+                div().absolute().top(px(top)).left(px(left)).w(px(width)).h(px(height + 0.35)).overflow_hidden()
+                    .child(img(file.clone()).absolute().top(px(-top)).left(px(-left)).size(px(side)))
+            });
+            return tile
+                .child(layer(None, rgb(theme::SURFACE)))
+                .children(rows)
+                .when(name.is_empty(), |tile| {
+                    tile.child(div().absolute().inset_0().flex().items_center().justify_center().child(empty()))
+                })
+                .child(layer(Some(line), color(EDGE, 1.)));
+        }
+    };
+    tile.rounded(corner)
+        .overflow_hidden()
+        .bg(rgb(theme::SURFACE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(name.is_empty(), |tile| tile.child(empty()))
+        .when(!name.is_empty(), |tile| tile.child(img(file).size(px(side)).rounded(corner)))
+        // On top of the picture.
+        .child(div().absolute().inset_0().rounded(corner).border(px(line)).border_color(color(EDGE, 1.)))
 }
 /// A whisper takes one or two lines below its sender.
 fn card_height(notification: &Notify) -> f32 {
@@ -127,11 +186,15 @@ impl Popup {
     fn push_batch(&mut self, notifications: Vec<Notify>) {
         let now = Instant::now();
         for notification in notifications {
-            if notification.title.is_empty() && notification.body.is_empty() {
+            if !notification.is_shown() {
                 continue;
             }
             if let Some(existing) = self.items.iter_mut().find(|(_, item, _)| {
-                line(item) == line(&notification) && item.whisper == notification.whisper
+                let text = line(&notification);
+                // Without a text, the picture tells them apart.
+                line(item) == text
+                    && item.whisper == notification.whisper
+                    && (!text.is_empty() || item.icon == notification.icon)
             }) {
                 existing.1 = notification;
                 existing.2 = now;
@@ -154,7 +217,7 @@ impl Popup {
     ) -> anyhow::Result<()> {
         let notifications: Vec<Notify> = notifications
             .into_iter()
-            .filter(|n| !n.title.is_empty() || !n.body.is_empty())
+            .filter(Notify::is_shown)
             .collect();
         if notifications.is_empty() {
             return Ok(());
@@ -220,6 +283,16 @@ impl Popup {
                 sound: None,
                 icon: "icon_skills.armorbreak_tex".into(),
                 priority: 0,
+                message: true,
+                whisper: String::new(),
+            }, Notify {
+                title: String::new(),
+                body: String::new(),
+                duration: 10000,
+                sound: None,
+                icon: "icon_skills.fightingwill_tex".into(),
+                priority: 0,
+                message: true,
                 whisper: String::new(),
             }, Notify {
                 title: "Whisper: Player".into(),
@@ -228,6 +301,7 @@ impl Popup {
                 sound: None,
                 icon: String::new(),
                 priority: 0,
+                message: true,
                 whisper: "Hey, do you want to run Harrowhold with us tonight?".into(),
             }],
             false,
@@ -360,7 +434,7 @@ impl Popup {
     }
 }
 impl Render for Popup {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let click_through = self.preferences.advanced.popup_click_through;
         let opacity = 1. - self.preferences.advanced.popup_transparency;
         let _ = crate::meter_window::apply_overlay(window, click_through);
@@ -381,103 +455,59 @@ impl Render for Popup {
                 cx.stop_propagation();
                 let _ = crate::meter_window::start_drag(window);
             });
-        for (item_id, notification, _) in &self.items {
-            let card_id = *item_id;
-            let tile = if notification.icon.is_empty() {
+        let shape = self.preferences.advanced.popup_icon_shape;
+        for (_, notification, _) in &self.items {
+            let text = line(notification);
+            // Only a text needs something behind it to be readable. The picture stands on its own.
+            let label = (!text.is_empty() || !notification.whisper.is_empty()).then(|| {
                 div()
-                    .size(px(34. * scale))
-                    .flex_shrink_0()
-                    .rounded(px(8. * scale))
-                    .bg(theme::alpha(theme::ACCENT, 0.18))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("Svg.Events", 18. * scale, 0xff000000 | theme::ACCENT))
-            } else {
-                skill_image(&notification.icon, 34. * scale)
-            };
-
-            root = root.child(
-                div()
-                    .w_full()
-                    .h(px(card_height(notification) * scale))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .rounded(px(10. * scale))
+                    .min_w_0()
+                    .px(px(10. * scale))
+                    .py(px(5. * scale))
+                    .rounded(px(6. * scale))
                     .bg(color(a.background, opacity))
-                    .border_1()
-                    .border_color(color(a.border, opacity))
                     .text_color(rgb(theme::INK))
                     .flex()
                     .flex_col()
                     .child(
                         div()
-                            .flex_1()
-                            .min_h_0()
-                            .pl(px(10. * scale))
-                            .pr(px(6. * scale))
                             .flex()
                             .items_center()
-                            .gap(px(10. * scale))
-                            .child(tile)
+                            .gap(px(6. * scale))
                             .child(
                                 div()
-                                    .flex_1()
                                     .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6. * scale))
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_size(px(13.5 * scale))
-                                                    .line_height(px(18. * scale))
-                                                    .child(line(notification).to_owned()),
-                                            )
-                                            .when(notification.sound.is_some(), |title| {
-                                                title.child(icon(
-                                                    "Svg.Sound",
-                                                    13. * scale,
-                                                    0xff000000 | theme::FAINT,
-                                                ))
-                                            }),
-                                    )
-                                    .when(!notification.whisper.is_empty(), |text| {
-                                        text.child(
-                                            div()
-                                                .line_clamp(2)
-                                                .text_size(px(12.5 * scale))
-                                                .line_height(px(16. * scale))
-                                                .text_color(rgb(theme::MUTED))
-                                                .child(notification.whisper.clone()),
-                                        )
-                                    }),
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_size(px(13.5 * scale))
+                                    .line_height(px(18. * scale))
+                                    .child(text.to_owned()),
                             )
-                            // Nothing can press it while clicks go to the game.
-                            .children((!click_through).then(|| {
-                                theme::icon_button(("popup-dismiss", card_id), scale)
-                                    .size(px(26. * scale))
-                                    .child(theme::glyph("close", 13. * scale, theme::MUTED))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.items.retain(|(id, _, _)| *id != card_id);
-                                        if this.items.is_empty() {
-                                            this.flush_geometry();
-                                            window.remove_window();
-                                        } else {
-                                            cx.notify();
-                                        }
-                                    }))
-                            })),
-                    ),
+                            .when(notification.sound.is_some(), |title| {
+                                title.child(icon("Svg.Sound", 13. * scale, 0xff000000 | theme::FAINT))
+                            }),
+                    )
+                    .when(!notification.whisper.is_empty(), |label| {
+                        label.child(
+                            div()
+                                .line_clamp(2)
+                                .text_size(px(12.5 * scale))
+                                .line_height(px(16. * scale))
+                                .text_color(rgb(theme::MUTED))
+                                .child(notification.whisper.clone()),
+                        )
+                    })
+            });
+            root = root.child(
+                div()
+                    .w_full()
+                    .h(px(card_height(notification) * scale))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6. * scale))
+                    .child(picture(&notification.icon, shape, 46. * scale))
+                    .children(label),
             );
         }
         gpui::image_cache(gpui::retain_all("popup-images"))
@@ -580,6 +610,7 @@ pub fn test_alert() -> Notify {
         // Adrenaline Rush, so that the sample has a picture like a real alert.
         icon: "icon_skills.fightingwill_tex".into(),
         priority: 0,
+        message: true,
         whisper: String::new(),
     }
 }

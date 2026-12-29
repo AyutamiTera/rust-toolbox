@@ -89,6 +89,7 @@ pub(crate) fn install(
             ("C_START_TARGETED_SKILL", true),
             ("C_START_COMBO_INSTANT_SKILL", true),
             ("C_START_INSTANCE_SKILL", true),
+            ("C_PRESS_SKILL", true),
             ("C_CHAT", false),
             ("C_WHISPER", false),
         ] {
@@ -137,6 +138,7 @@ pub(crate) fn install(
         ("S_ABNORMALITY_BEGIN", 4),
         ("S_ABNORMALITY_REFRESH", 2),
         ("S_ACTION_END", 5),
+        ("C_PRESS_SKILL", 4),
         ("S_PLAYER_STAT_UPDATE", if dispatch.major_patch_version() >= 93 { 14 } else { 13 }),
     ] {
         let state = engine.clone();
@@ -153,7 +155,7 @@ pub(crate) fn install(
             name,
             version,
             HookOptions {
-                order: if matches!(name, "S_ACTION_STAGE" | "S_ACTION_END") {
+                order: if matches!(name, "S_ACTION_STAGE" | "S_ACTION_END" | "C_PRESS_SKILL") {
                     f64::NEG_INFINITY
                 } else {
                     f64::INFINITY
@@ -202,6 +204,10 @@ pub(crate) fn install(
                             None => view.parsed(dispatch).map(|event| state.stat_edge(toolbox_plugin::game_model::packet(event)["edge"].as_f64())),
                         }
                     }
+                    "C_PRESS_SKILL" => view.parsed(dispatch).and_then(|event| {
+                        let event = toolbox_plugin::game_model::packet(event);
+                        state.block_pressed(event["skill"]["id"].as_u64().unwrap_or(0) as u32, event["press"] == true)
+                    }),
                     "S_ACTION_END" => {
                         if let (Some(f_gid), Some(reader)) = (f_game_id, view.flat()) {
                             if !state.is_me(reader.read_u64(f_gid).unwrap_or(0)) {

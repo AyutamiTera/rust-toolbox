@@ -254,6 +254,40 @@ fn a_block_follows_the_speed_of_the_server() {
 }
 
 #[test]
+fn a_lost_click_is_made_again() {
+    let start = || {
+        let mut game = play(block());
+        game.buff(100201);
+        game.stage(true, 1, SCYTHE, 2.);
+        assert_eq!(game.taps(300), ["l"]);
+        game
+    };
+    let react = |game: &mut Game, down: bool| { game.pass("C_PRESS_SKILL", 4, json!({"skill":{"id":320100},"press":down}), false); };
+    // The game noticed it.
+    let mut game = start();
+    react(&mut game, true);
+    react(&mut game, false);
+    assert!(game.taps(300).is_empty());
+    // Only the release got through, as when another key is pressed in the same moment.
+    let mut game = start();
+    react(&mut game, false);
+    assert!(game.taps(14).is_empty());
+    assert_eq!(game.taps(1), ["l"]);
+    react(&mut game, true);
+    assert!(game.taps(300).is_empty());
+    // Nothing got through. It gives up in the end.
+    let mut game = start();
+    assert_eq!(game.taps(1000), ["l"; 3]);
+    // Never in the next skill, or once this one ended.
+    let mut game = start();
+    game.stage(true, 2, 180102, 1.);
+    assert!(game.taps(300).is_empty());
+    let mut game = start();
+    game.end(true, 1, SCYTHE);
+    assert!(game.taps(300).is_empty());
+}
+
+#[test]
 fn the_servers_version_of_a_skill_can_cancel_a_block() {
     let play = |sub: Value| {
         let mut game = play(json!([{"action":"keyTap","skill":"32","skillSubId":sub,"delay":600,"enableIfAbnormality":100201}]));
@@ -265,7 +299,7 @@ fn the_servers_version_of_a_skill_can_cancel_a_block() {
     assert!(play(json!(30)).taps(700).is_empty());
     let mut both = play(json!([30, 0]));
     assert!(both.taps(599).is_empty());
-    assert_eq!(both.taps(100), ["l"], "once, not again for the server's version");
+    assert_eq!(both.taps(50), ["l"], "once, not again for the server's version");
 }
 
 #[test]

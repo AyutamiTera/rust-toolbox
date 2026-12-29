@@ -26,6 +26,17 @@ pub enum GraphMode {
     CMA,
     DPS,
 }
+/// The shape of the picture on an alert, as TCC has them.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum IconShape {
+    Rhomb,
+    #[default]
+    Square,
+    Circle,
+}
+impl IconShape {
+    pub const ALL: [Self; 3] = [Self::Rhomb, Self::Square, Self::Circle];
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GraphOptions {
@@ -85,6 +96,7 @@ pub struct Advanced {
     /// How see-through the background of the alert notifications is, from 0 to 1.
     pub popup_transparency: f32,
     pub popup_click_through: bool,
+    pub popup_icon_shape: IconShape,
     pub no_abnormals_in_hud: bool,
     pub graph: GraphOptions,
     pub ui_language: String,
@@ -166,6 +178,7 @@ impl Default for Advanced {
             },
             popup_transparency: 0.15,
             popup_click_through: false,
+            popup_icon_shape: Default::default(),
             no_abnormals_in_hud: false,
             graph: Default::default(),
             ui_language: "Auto".into(),

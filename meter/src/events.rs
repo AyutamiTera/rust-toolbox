@@ -57,9 +57,18 @@ pub struct Notify {
     pub sound: Option<Sound>,
     pub icon: String,
     pub priority: i32,
+    /// It shows up even without a text, as only a picture.
+    #[serde(default)]
+    pub message: bool,
     /// What a whisper says. Not part of the alert file.
     #[serde(skip)]
     pub whisper: String,
+}
+impl Notify {
+    /// Whether it shows up on the screen.
+    pub fn is_shown(&self) -> bool {
+        self.message || !self.title.is_empty() || !self.body.is_empty()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Rule {
@@ -151,7 +160,7 @@ impl Rules {
             xml.push_str("</abnormalities>\n<actions>\n");
             for action in &rule.actions {
                 xml.push_str("<notify>");
-                if !action.title.is_empty() || !action.body.is_empty() {
+                if action.is_shown() {
                     xml.push_str(&format!(
                         "<balloon title_text=\"{}\" body_text=\"{}\" display_time=\"{}\"/>",
                         escape(&action.title),
@@ -276,6 +285,7 @@ impl Rules {
                         sound,
                         whisper: String::new(),
                         icon: String::new(),
+                        message: balloon.is_some(),
                         priority: attr(node, "priority", root.attribute("priority").unwrap_or("5"))
                             .parse()?,
                     });

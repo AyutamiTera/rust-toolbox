@@ -856,6 +856,7 @@ impl Editor {
                 view.change(cx, |rule| {
                     let main = format!("{{{}}}", names::blanks_for(rule)[0]);
                     let action = action_mut(rule, index);
+                    action.message = on;
                     action.title = if on { names::to_saved(&main) } else { String::new() };
                     action.body.clear();
                 });
@@ -869,7 +870,7 @@ impl Editor {
             card = card
                 .child(line("Text", "", self.input(
                     &title,
-                    "Nothing",
+                    "Empty: only the picture shows",
                     names::to_shown(shown),
                     move |view, text, cx| {
                         let text = names::to_saved(text);
@@ -1396,11 +1397,13 @@ fn blank_action() -> Notify {
         sound: None,
         icon: String::new(),
         priority: 5,
+        message: false,
         whisper: String::new(),
     }
 }
 fn new_rule() -> Rule {
     let mut action = blank_action();
+    action.message = true;
     action.title = "{abnormality_name}".into();
     Rule {
         active: true,
@@ -1947,6 +1950,10 @@ mod tests {
         assert!(page.has("title:0"));
         page.view.simulate_input("Again");
         assert_eq!(page.saved().actions[0].title, "Again");
+        // Without a text it is only a picture. That is something to show, and it is saved.
+        page.view.simulate_keystrokes("ctrl-a backspace");
+        let saved = page.saved();
+        assert!(saved.actions[0].title.is_empty() && saved.actions[0].is_shown());
 
         // Skills and the background alert.
         page.click("when=Skill reset");

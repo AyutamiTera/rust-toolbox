@@ -16,6 +16,12 @@ pub struct RepeatRequest {
     pub binding: Binding,
     pub duration: Duration,
     pub interval: Duration,
+    /// How long each press lasts. A game that looks at the mouse buttons once per picture
+    /// can miss a click that takes no time. Zero sends press and release together.
+    pub press: Duration,
+    /// The held key this belongs to. Only the key that was pressed last repeats; the one before
+    /// it goes on once that is let go.
+    pub held: Option<u16>,
     pub stop_on_cast: Option<(u32, Arc<AtomicU32>)>,
     pub keep_alive: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Temporarily suppress taps without retiring a still-held repeater.
@@ -34,6 +40,8 @@ struct Job {
     request: RepeatRequest,
     next: Instant,
     end: Instant,
+    /// Pressed and not released yet.
+    down: bool,
 }
 enum Command {
     Add(Job),
@@ -78,6 +86,7 @@ impl Worker {
                 request,
                 next: now,
                 end,
+                down: false,
             }))
             .map_err(|_| anyhow::anyhow!("Native repeat queue is full or closed"))
     }
@@ -106,30 +115,48 @@ fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap) {
     let mut precision = None;
     while !closed.load(Ordering::Acquire) {
         let now = Instant::now();
-        jobs.retain(|job| now < job.end && job.request.allowed());
+        jobs.retain_mut(|job| {
+            let goes_on = now < job.end && job.request.allowed();
+            if !goes_on && std::mem::take(&mut job.down) {
+                let _ = send(&job.request.binding, Gesture::Up);
+            }
+            goes_on
+        });
+        let newest = jobs.iter().rposition(|job| job.request.held.is_some());
         if jobs.is_empty() {
             precision = None;
         } else if precision.is_none() {
             precision = Some(Precision::new());
         }
-        for job in &mut jobs {
+        for (index, job) in jobs.iter_mut().enumerate() {
             if closed.load(Ordering::Acquire) {
                 return;
             }
             if now < job.next {
                 continue;
             }
+            let waits_its_turn = job.request.held.is_some() && newest != Some(index);
             // Re-check at delivery; no synthetic catch-up burst after a late wake.
-            if !job.request.allowed() || job.request.pause.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            if !job.down && (waits_its_turn || !job.request.allowed() || job.request.pause.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))) {
                 job.next = now.checked_add(job.request.interval).unwrap_or(job.end);
                 continue;
             }
-            if let Err(error) = send(&job.request.binding, Gesture::Tap) {
-                (job.request.on_error)(format!("Native repeat input: {error:#}"));
-                job.end = now;
+            // A turn of the mouse wheel has no release.
+            let lasts = !job.request.press.is_zero() && job.request.binding.key.code < 256;
+            let gesture = match (job.down, lasts) {
+                (true, _) => Gesture::Up,
+                (false, true) => Gesture::Down,
+                (false, false) => Gesture::Tap,
+            };
+            match send(&job.request.binding, gesture) {
+                Ok(sent) => job.down = sent && gesture == Gesture::Down,
+                Err(error) => {
+                    (job.request.on_error)(format!("Native repeat input: {error:#}"));
+                    job.end = now;
+                }
             }
             job.next = Instant::now()
-                .checked_add(job.request.interval)
+                .checked_add(if job.down { job.request.press } else { job.request.interval })
                 .unwrap_or(job.end);
         }
         let wait = jobs
@@ -148,6 +175,16 @@ fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap) {
         };
         match command {
             Ok(Command::Add(job)) => {
+                // Pressed again before the end of the first press was noticed.
+                if job.request.held.is_some() {
+                    jobs.retain_mut(|old| {
+                        let same = old.request.held == job.request.held;
+                        if same && std::mem::take(&mut old.down) {
+                            let _ = send(&old.request.binding, Gesture::Up);
+                        }
+                        !same
+                    });
+                }
                 if jobs.len() < 256 {
                     jobs.push(job);
                 } else {
@@ -197,7 +234,7 @@ mod tests {
             sent.send(()).unwrap(); Ok(true)
         })).unwrap();
         worker.start(RepeatRequest { binding:Binding::parse("1").unwrap(), duration:Duration::from_millis(500),
-            interval:Duration::from_millis(1),stop_on_cast:None,keep_alive:None,pause:None,on_error:Arc::new(|e|panic!("{e}")) }).unwrap();
+            interval:Duration::from_millis(1),press:Duration::ZERO,held:None,stop_on_cast:None,keep_alive:None,pause:None,on_error:Arc::new(|e|panic!("{e}")) }).unwrap();
         assert!(received.recv_timeout(Duration::from_millis(25)).is_err());
         focused.store(true,Ordering::Release);
         received.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -220,6 +257,8 @@ mod tests {
                 binding: Binding::parse("1").unwrap(),
                 duration: Duration::from_millis(500),
                 interval: Duration::from_millis(1),
+                press: Duration::ZERO,
+                held: None,
                 stop_on_cast: Some((36, last.clone())),
                 keep_alive: None,
                 pause: None,
@@ -253,6 +292,8 @@ mod tests {
                 binding: Binding::parse("f12").unwrap(),
                 duration: Duration::from_millis(20),
                 interval: Duration::from_millis(2),
+                press: Duration::ZERO,
+                held: None,
                 stop_on_cast: None,
                 keep_alive: None,
                 pause: None,
@@ -271,6 +312,8 @@ mod tests {
                 binding: Binding::parse("1").unwrap(),
                 duration: Duration::from_millis(500),
                 interval: Duration::from_millis(1),
+                press: Duration::ZERO,
+                held: None,
                 stop_on_cast: None,
                 keep_alive: None,
                 pause: None,
@@ -301,6 +344,8 @@ mod tests {
                 binding: Binding::parse("1").unwrap(),
                 duration: Duration::from_secs(5),
                 interval: Duration::from_millis(1),
+                press: Duration::ZERO,
+                held: None,
                 stop_on_cast: None,
                 keep_alive: Some(Arc::new(move || check.load(Ordering::Acquire))),
                 pause: None,
@@ -332,6 +377,8 @@ mod tests {
             binding: Binding::parse("q").unwrap(),
             duration: Duration::from_secs(10),
             interval: Duration::from_millis(2),
+            press: Duration::ZERO,
+            held: None,
             stop_on_cast: None,
             keep_alive: Some(Arc::new(move || check.load(Ordering::Acquire))),
             pause: Some(paused.clone()),
@@ -350,6 +397,77 @@ mod tests {
         received.try_iter().for_each(drop);
         paused.store(false, Ordering::Release);
         assert!(received.recv_timeout(Duration::from_millis(25)).is_err());
+        worker.close();
+    }
+
+    /// Starts a held key, which is let go by clearing the switch.
+    fn hold(worker: &Worker, name: &str, press: u64) -> Arc<AtomicBool> {
+        let binding = Binding::parse(name).unwrap();
+        let held = Arc::new(AtomicBool::new(true));
+        let check = held.clone();
+        worker.start(RepeatRequest {
+            held: Some(binding.key.code),
+            binding,
+            duration: Duration::from_secs(10),
+            interval: Duration::from_millis(2),
+            press: Duration::from_millis(press),
+            stop_on_cast: None,
+            keep_alive: Some(Arc::new(move || check.load(Ordering::Acquire))),
+            pause: None,
+            on_error: Arc::new(|error| panic!("{error}")),
+        }).unwrap();
+        held
+    }
+    #[test]
+    fn only_the_last_held_key_repeats_and_the_one_before_goes_on_after_it() {
+        let (sent, received) = bounded(4096);
+        let worker = Worker::new(Arc::new(move |binding, _| {
+            sent.send(binding.name.clone()).unwrap();
+            Ok(true)
+        }))
+        .unwrap();
+        let settled = || {
+            thread::sleep(Duration::from_millis(30));
+            received.try_iter().for_each(drop);
+            thread::sleep(Duration::from_millis(60));
+            let mut names: Vec<_> = received.try_iter().collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        let first = hold(&worker, "1", 0);
+        assert_eq!(settled(), ["1"]);
+        let second = hold(&worker, "2", 0);
+        assert_eq!(settled(), ["2"]);
+        // Pressed again so quickly that nobody noticed that it was let go.
+        let again = hold(&worker, "2", 0);
+        assert_eq!(settled(), ["2"]);
+        (second.store(false, Ordering::Release), again.store(false, Ordering::Release));
+        assert_eq!(settled(), ["1"]);
+        first.store(false, Ordering::Release);
+        assert!(settled().is_empty());
+        worker.close();
+    }
+    #[test]
+    fn a_mouse_button_stays_down_for_a_moment_and_is_always_released() {
+        let (sent, received) = bounded(4096);
+        let worker = Worker::new(Arc::new(move |_, gesture| {
+            sent.send((gesture, Instant::now())).unwrap();
+            Ok(true)
+        }))
+        .unwrap();
+        for _ in 0..5 {
+            let held = hold(&worker, "RButton", 10);
+            thread::sleep(Duration::from_millis(33));
+            held.store(false, Ordering::Release);
+            thread::sleep(Duration::from_millis(30));
+            let all: Vec<_> = received.try_iter().collect();
+            assert!(all.len() >= 2 && all.len() % 2 == 0, "{all:?}");
+            for pair in all.chunks(2) {
+                assert_eq!((pair[0].0, pair[1].0), (Gesture::Down, Gesture::Up));
+            }
+            assert!(all[1].1 - all[0].1 >= Duration::from_millis(9));
+        }
         worker.close();
     }
 }

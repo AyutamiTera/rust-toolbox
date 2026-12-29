@@ -54,6 +54,21 @@ fn aliases_duplicate_actions_and_modifier_normalization_follow_the_source_compil
 }
 
 #[test]
+fn a_held_key_can_repeat_another_one() {
+    let data = serde_json::json!({
+        "hotkeys":{"f10":{"enabled":true,"repeater":{"key":"LButton"}},"b":{"enabled":true,"repeater":{"interval":75}},
+            "f":{"enabled":true,"repeater":{"key":7}}},
+        "skills":{"1":{"enabled":true,"key":"b","repeater":true},
+            "2":{"enabled":false,"repeaterOnly":true,"key":"3","repeater":{"interval":5}}}
+    });
+    let definition = Definition::compile(data).unwrap();
+    let key = |name: &str| Binding::parse(name).unwrap();
+    assert_eq!(definition.repeaters, vec![key("f10"), key("b"), key("3")], "wrong options leave one out");
+    assert_eq!(definition.repeat_as["f10"], (key("LButton"), 0));
+    assert_eq!(definition.repeat_as["b"], (key("b"), 75), "the hotkey goes before the skill");
+}
+
+#[test]
 fn macro_skill_switch_mutes_both_triggers_but_not_repeating_or_other_skills() {
     let mut data = serde_json::json!({"skills":{
         "1":{"enabled":true,"macroEnabled":false,"key":"q","repeater":true,

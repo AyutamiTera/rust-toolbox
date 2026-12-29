@@ -535,9 +535,7 @@ impl MeterWindow {
                                                             view.controller.clone(),
                                                         );
                                                     }
-                                                    if !notification.title.is_empty()
-                                                        || !notification.body.is_empty()
-                                                    {
+                                                    if notification.is_shown() {
                                                         popup_batch.push(notification);
                                                     }
                                                 }

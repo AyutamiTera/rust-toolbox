@@ -40,7 +40,7 @@ impl Link {
     }
 }
 
-pub(crate) enum Command { Draw, Show, Hide, Center, Reload, Close }
+pub(crate) enum Command { Draw, Show, Hide, Center, Reload, MouseLeft, Close }
 /// An open window.
 #[derive(Clone)]
 pub(crate) struct Entry {
@@ -64,7 +64,7 @@ pub struct Hub {
     /// Counts tooltips, menus and lists that must stay above; meanwhile nothing else is raised.
     pub(crate) keep_order: usize,
     pub(crate) tooltip: crate::tooltip::State,
-    last_cursor: Option<(i32, i32)>,
+    last_cursor: Option<(i32, i32, bool)>,
     mouse_dirty: bool,
     last_foreground: Option<bool>,
     click_through: BTreeMap<WindowId, bool>,
@@ -156,18 +156,19 @@ fn look_around(game: u32, cx: &mut App) {
 }
 /// The gaps between a window's parts belong to the game.
 fn follow_mouse(cx: &mut App) {
-    let (x, y) = native::cursor();
+    let ((x, y), shown) = (native::cursor(), native::cursor_shown());
+    let now = Some((x, y, shown));
     let watched: Vec<_> = {
         let hub = cx.global_mut::<Hub>();
         if !hub.windows.values().any(|w| w.mouse.is_some()) {
-            hub.last_cursor = Some((x, y));
+            hub.last_cursor = now;
             hub.mouse_dirty = false;
             return;
         }
-        if !hub.mouse_dirty && hub.last_cursor == Some((x, y)) {
+        if !hub.mouse_dirty && hub.last_cursor == now {
             return;
         }
-        hub.last_cursor = Some((x, y));
+        hub.last_cursor = now;
         hub.mouse_dirty = false;
         hub.windows.iter().filter_map(|(&id, w)| Some((id, w.native, w.mouse.clone()?))).collect()
     };
@@ -176,17 +177,22 @@ fn follow_mouse(cx: &mut App) {
     {
         let t = lock(&tcc);
         for (id, window, mouse) in watched {
-            let ours = window.rect().is_some_and(|rect| rect.contains(x, y)) && mouse(x, y, &t);
+            let ours = shown && window.rect().is_some_and(|rect| rect.contains(x, y)) && mouse(x, y, &t);
             updates.push((id, window, !ours));
         }
     }
     let hub = cx.global_mut::<Hub>();
+    let mut left = Vec::new();
     for (id, window, click_through) in updates {
-        if hub.click_through.get(&id).copied() != Some(click_through) {
+        let before = hub.click_through.get(&id).copied();
+        if before != Some(click_through) {
             hub.click_through.insert(id, click_through);
             window.style(native::Style { topmost: true, no_focus: true, click_through });
+            if before == Some(false) { left.push(id); }
         }
     }
+    // GPUI only notices that the mouse left if it still moved over the window on its way out.
+    for id in left { command(cx, id, Command::MouseLeft); }
 }
 fn command_all(cx: &mut App, command: impl Fn() -> Command) {
     let all: Vec<_> = cx.global::<Hub>().windows.values().map(|w| w.command.clone()).collect();

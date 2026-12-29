@@ -6071,7 +6071,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-macro-maker"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "chrono",

@@ -37,6 +37,25 @@ fn click(cx: &mut VisualTestContext, place: Point<Pixels>) { cx.simulate_click(p
 fn redraw(cx: &mut VisualTestContext) { cx.run_until_parked(); cx.update(|window, _| window.refresh()); cx.run_until_parked(); }
 fn read<T>(tcc: &Shared, look: impl Fn(&Tcc) -> T) -> T { look(&hub::lock(tcc)) }
 
+struct Under(bool);
+impl Render for Under {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::StatefulInteractiveElement;
+        div().id("whole").size_full().on_hover(cx.listener(|this, inside: &bool, _, cx| { this.0 = *inside; cx.notify(); }))
+    }
+}
+#[gpui::test]
+fn a_mouse_that_left_unnoticed_is_not_over_the_window(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| Under(false));
+    let over = |cx: &mut VisualTestContext| { redraw(cx); view.read_with(cx, |view, _| view.0) };
+    for _ in 0..2 {
+        cx.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::none());
+        assert!(over(cx));
+        assert!(over(cx), "drawing again changes nothing");
+        cx.update(crate::frame::mouse_left);
+        assert!(!over(cx), "and it can come back");
+    }
+}
 #[gpui::test]
 fn a_click_anywhere_on_the_row_ticks(cx: &mut TestAppContext) {
     let (tcc, cx) = open(cx);

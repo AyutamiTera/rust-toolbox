@@ -58,7 +58,8 @@ Each key is a base skill id, and the value is the configuration for that skill, 
 * skillBaseId: {
     * enabled: **true | false** - Enables this one macro
     * key: **key** - Key that will be used for this macro, only used if onPress or repeater is present
-    * repeater: **true | false** - If this is set to true, whenever you have this key pressed down, it will spam it until you release it
+    * repeater: **true | false** - If this is set to true, whenever you have this key pressed down, it will spam it until you release it. If you hold several of these keys, only the one you pressed last repeats
+        * Instead of true, it can be **{ key: "LButton", interval: 50 }**. key is what gets pressed instead of the key you hold, interval is an extra pause in ms between presses. You can leave out either one
     * onPress: *MacroAction | [MacroActions]* - Actions to take on key press
     * onCast: *MacroAction | [MacroActions]* - Actions to take on skill cast
 
@@ -68,7 +69,8 @@ Each key is the hotkey that is being configured.
 
 * key: {
     * enabled: **true | false** - Enables this one macro
-    * repeater: **true | false** - If this is set to true, whenever you have this key pressed down, it will spam it until you release it
+    * repeater: **true | false** - If this is set to true, whenever you have this key pressed down, it will spam it until you release it. If you hold several of these keys, only the one you pressed last repeats
+        * Instead of true, it can be **{ key: "LButton", interval: 50 }**. key is what gets pressed instead of the key you hold, interval is an extra pause in ms between presses. You can leave out either one
     * onPress: *MacroAction | [MacroActions]* - Actions to take on key press
 
 #### MacroActions

@@ -93,7 +93,8 @@ impl Controller {
             fields[format!("macro.key.{id}")] = json!(skill["key"].as_str().unwrap_or_default());
             fields[format!("macro.repeat.{id}")] = json!(
                 (skill["enabled"] == true || skill["repeaterOnly"] == true)
-                    && skill["repeater"] == true
+                    // With options, it is an object.
+                    && (skill["repeater"] == true || skill["repeater"].is_object())
             );
         }
         Ok(fields)

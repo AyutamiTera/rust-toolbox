@@ -9,6 +9,11 @@ use super::*;
 
 /// How long a buff is waited for.
 const BUFF_MS: u64 = 1000;
+/// How long the game may take to react to the click of a block.
+const CLICK_MS: u64 = 60;
+/// The pause before a lost click is made again.
+const AGAIN_MS: u64 = 15;
+const CLICKS: u8 = 4;
 /// Cross Parry, the warrior's block.
 const BLOCK: u32 = 32;
 
@@ -51,8 +56,15 @@ struct Block {
     delay: f64,
     timer: u64,
 }
+/// A block that was clicked, until the game shows that it noticed.
+struct Click {
+    job: Arc<Job>,
+    number: u8,
+    timer: u64,
+}
 #[derive(Default)]
 pub(super) struct Late {
+    click: Option<Click>,
     edge: Option<f64>,
     cast: Cast,
     /// One for each action, so a second cast doesn't use two items.
@@ -62,6 +74,7 @@ pub(super) struct Late {
 impl Late {
     /// The timers are stopped by the caller. The edge stays, because the game only tells it once.
     pub fn stop(&mut self, reset: bool) {
+        self.click = None;
         self.waits.clear();
         self.blocks.clear();
         self.cast = Cast { number: self.cast.number + 1, ..Cast::default() };
@@ -162,6 +175,9 @@ impl Engine {
         }
         let action = &job.action;
         if !action["action"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("keyRepeat")) {
+            if job.block && !set(action, "holdDuration") {
+                return self.click(job, 1);
+            }
             return self.tap(job.binding.clone(), action["holdDuration"].clone());
         }
         let (engine, repeated) = (Arc::downgrade(self), job.clone());
@@ -170,6 +186,44 @@ impl Engine {
             engine.allowed(&repeated, (engine.clock)()) && repeated.keep_alive.as_ref().is_none_or(|alive| alive())
         };
         self.repeat(job.binding.clone(), action["duration"].clone(), action["interval"].clone(), job.stop.clone(), Some(Arc::new(alive)))
+    }
+    /// Clicks a block. The game loses a click that comes in the same moment as another key.
+    fn click(self: &Arc<Self>, job: &Arc<Job>, number: u8) -> Result<()> {
+        let timer = self.timer(CLICK_MS as f64, None, |engine, _, id| engine.click_again(id))?;
+        self.state.lock().unwrap().late.click = Some(Click { job: job.clone(), number, timer });
+        self.tap(job.binding.clone(), Value::Null)
+    }
+    fn click_again(self: &Arc<Self>, timer: u64) -> Result<()> {
+        let click = self.state.lock().unwrap().late.click.take_if(|click| click.timer == timer);
+        match click {
+            // Not in the next skill, and only while it is still wanted.
+            Some(click) if click.number < CLICKS && self.allowed(&click.job, (self.clock)()) => self.click(&click.job, click.number + 1),
+            _ => Ok(()),
+        }
+    }
+    /// The game presses or releases a skill.
+    pub fn block_pressed(self: &Arc<Self>, skill: u32, down: bool) -> Result<()> {
+        if skill / 10000 != BLOCK {
+            return Ok(());
+        }
+        let before = {
+            let mut state = self.state.lock().unwrap();
+            if down {
+                state.late.click.take().map(|click| click.timer)
+            } else {
+                state.late.click.as_ref().map(|click| click.timer)
+            }
+        };
+        let Some(before) = before else { return Ok(()) };
+        self.cancel(before);
+        if !down {
+            // Only the release got through, so the game missed the press.
+            let timer = self.timer(AGAIN_MS as f64, None, |engine, _, id| engine.click_again(id))?;
+            if let Some(click) = &mut self.state.lock().unwrap().late.click {
+                click.timer = timer;
+            }
+        }
+        Ok(())
     }
     /// Whether everything the action asks for is true right now.
     fn allowed(&self, job: &Job, now: u64) -> bool {
@@ -281,6 +335,7 @@ impl Engine {
     pub(super) fn cast_started(&self, skill: u32, id: u64, fake: bool) {
         self.drop_blocks();
         let mut state = self.state.lock().unwrap();
+        state.late.click = None;
         let number = state.late.cast.number + 1;
         state.late.cast = Cast { number, skill, id, fake, started: (self.clock)(), ..Cast::default() };
     }

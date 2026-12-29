@@ -179,6 +179,8 @@ fn schedule() -> anyhow::Result<Value> {
         binding: Binding::parse("1")?,
         duration: Duration::from_millis(500),
         interval: Duration::from_millis(1),
+        press: Duration::ZERO,
+        held: None,
         stop_on_cast: Some((36, last.clone())),
         keep_alive: None,
         pause: None,

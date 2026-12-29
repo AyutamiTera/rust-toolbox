@@ -9,6 +9,8 @@ pub struct Definition {
     pub skill_keys: IndexMap<String, Vec<u32>>,
     pub skills: IndexMap<String, Vec<Value>>,
     pub repeaters: Vec<Binding>,
+    /// Repeaters with options: what they press instead of the held key, and the extra pause in ms.
+    pub repeat_as: IndexMap<String, (Binding, u64)>,
     pub toggle: Binding,
     pub use_input: bool,
 }
@@ -57,6 +59,7 @@ impl Definition {
             skill_keys: IndexMap::new(),
             skills: IndexMap::new(),
             repeaters: vec![],
+            repeat_as: IndexMap::new(),
             toggle: Binding::parse("\\")?,
             use_input: false,
         };
@@ -68,7 +71,7 @@ impl Definition {
             let binding = Binding::parse(&key)?;
             let name = binding.source_name();
             if toolbox_plugin::settings::truthy(&hotkey["repeater"]) {
-                repeaters.insert(name.clone());
+                definition.add_repeater(&mut repeaters, &binding, &hotkey["repeater"]);
             }
             let on_press = actions(&hotkey["onPress"]);
             if macros && !on_press.is_empty() {
@@ -86,10 +89,10 @@ impl Definition {
             let skill_macros = macros && hotkey["macroEnabled"] != false;
             if hotkey["enabled"] != true {
                 // Explicit opt-in without reactivating disabled onPress/onCast scripts.
-                if hotkey["repeaterOnly"] == true && hotkey["repeater"] == true {
+                if hotkey["repeaterOnly"] == true && toolbox_plugin::settings::truthy(&hotkey["repeater"]) {
                     let binding = Binding::parse(hotkey["key"].as_str().context("Missing skill key")?)?;
                     let name = binding.source_name();
-                    repeaters.insert(name.clone());
+                    definition.add_repeater(&mut repeaters, &binding, &hotkey["repeater"]);
                     definition.bindings.insert(name, binding);
                 }
                 continue;
@@ -108,7 +111,7 @@ impl Definition {
                         .push(base);
                 }
                 if toolbox_plugin::settings::truthy(&hotkey["repeater"]) {
-                    repeaters.insert(name.clone());
+                    definition.add_repeater(&mut repeaters, &binding, &hotkey["repeater"]);
                 }
                 let on_press = actions(&hotkey["onPress"]);
                 if skill_macros && !on_press.is_empty() {
@@ -144,6 +147,29 @@ impl Definition {
             )?;
         }
         Ok(definition)
+    }
+    /// `true`, or `{"key": what to press instead, "interval": extra pause in ms}`. The first one
+    /// of a key counts, so a hotkey goes before a skill. One with wrong options is left out.
+    fn add_repeater(&mut self, repeaters: &mut IndexSet<String>, held: &Binding, options: &Value) {
+        let name = held.source_name();
+        if repeaters.contains(&name) {
+            return;
+        }
+        if options.is_object() {
+            let target = match &options["key"] {
+                Value::Null => Some(held.clone()),
+                key => key.as_str().and_then(|key| Binding::parse(key.trim()).ok()),
+            };
+            let interval = match &options["interval"] {
+                Value::Null => Some(0),
+                interval => interval.as_u64().filter(|ms| *ms <= i32::MAX as u64),
+            };
+            let (Some(target), Some(interval)) = (target, interval) else {
+                return;
+            };
+            self.repeat_as.insert(name.clone(), (target, interval));
+        }
+        repeaters.insert(name);
     }
     pub fn key_for(&self, action: &Value) -> Result<Option<Binding>> {
         let key = if toolbox_plugin::settings::truthy(&action["skill"]) {
