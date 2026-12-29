@@ -231,7 +231,10 @@ impl Sandbox {
         let packets = std::mem::take(&mut self.dispatch.emitted_packets);
         packets.into_iter().filter_map(|packet| {
             let name = self.dispatch.name_for_opcode(packet.opcode).unwrap().to_owned();
-            if name == "S_JOIN_PRIVATE_CHANNEL" {
+            if matches!(
+                name.as_str(),
+                "S_JOIN_PRIVATE_CHANNEL" | "S_ABNORMALITY_BEGIN" | "S_ABNORMALITY_END"
+            ) {
                 return None;
             }
             let version = match name.as_str() {
@@ -1734,6 +1737,145 @@ fn brawler_punch_counter_chains_locally_from_punch_and_ignores_counter_release()
     confirm(&mut sandbox, 105, 11201, 1.49);
     assert!(sandbox.press(21212));
     assert_eq!(sandbox.shown(), ["end 11201 type 4", "play 21202 part 0"]);
+}
+
+#[test]
+fn brawler_punch_counter_emits_and_reconciles_client_redirect_buffs() {
+    let Some(mut sandbox) = brawler_sandbox(10211, 95, 40) else { return; };
+    let drain_names = |sandbox: &mut Sandbox| -> Vec<String> {
+        let packets = std::mem::take(&mut sandbox.dispatch.emitted_packets);
+        packets
+            .into_iter()
+            .filter_map(|packet| {
+                let name = sandbox.dispatch.name_for_opcode(packet.opcode).unwrap().to_owned();
+                match name.as_str() {
+                    "S_ACTION_STAGE" => {
+                        let f = sandbox.dispatch.parse_packet(&name, Some(9), &packet.data).unwrap();
+                        Some(format!("stage {}", skill(&f).unwrap().id))
+                    }
+                    "S_ACTION_END" => {
+                        let f = sandbox.dispatch.parse_packet(&name, Some(5), &packet.data).unwrap();
+                        Some(format!("end {}", skill(&f).unwrap().id))
+                    }
+                    "S_ABNORMALITY_BEGIN" => {
+                        let f = sandbox.dispatch.parse_packet(&name, Some(4), &packet.data).unwrap();
+                        assert_eq!(integer(&f, "target"), Some(111));
+                        assert_eq!(integer(&f, "source"), Some(111));
+                        assert_eq!(integer(&f, "stacks"), Some(1));
+                        Some(format!(
+                            "buff+ {} dur {}",
+                            integer(&f, "id").unwrap(),
+                            integer(&f, "duration").unwrap()
+                        ))
+                    }
+                    "S_ABNORMALITY_END" => {
+                        let f = sandbox.dispatch.parse_packet(&name, Some(1), &packet.data).unwrap();
+                        assert_eq!(integer(&f, "target"), Some(111));
+                        Some(format!("buff- {}", integer(&f, "id").unwrap()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    let srv_buff_begin = |sandbox: &mut Sandbox, id: u32, duration: u64| {
+        sandbox
+            .packet(
+                "S_ABNORMALITY_BEGIN",
+                4,
+                json!({"target":111, "source":111, "id":id, "duration":duration, "stacks":1}),
+                false,
+            )
+            .1
+    };
+    let srv_buff_end = |sandbox: &mut Sandbox, id: u32| {
+        sandbox
+            .packet("S_ABNORMALITY_END", 1, json!({"target":111, "id":id}), false)
+            .1
+    };
+    let confirm = |sandbox: &mut Sandbox, id: u32, skill_id: u32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10211, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":1.35, "projectileSpeed":1.35, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+
+    // 1. Casting Punch (11200) immediately emits S_ABNORMALITY_BEGIN 10153060 so client RMB routes to 21212.
+    assert!(sandbox.press(11200));
+    assert_eq!(
+        drain_names(&mut sandbox),
+        ["stage 11200", "buff+ 10153060 dur 3000"]
+    );
+
+    // 2. Chaining immediately into Punch Counter (21212 -> 21201) BEFORE server replies:
+    // ends 10153060 and grants 10153001 (2147483647) in server packet order.
+    sandbox.wait(40);
+    assert!(sandbox.press(21212));
+    assert_eq!(
+        drain_names(&mut sandbox),
+        ["end 11200", "buff- 10153060", "stage 21201", "buff+ 10153001 dur 2147483647"]
+    );
+
+    // 3. Delayed server packets for Punch #1 (`BEGIN 10153060`, `END 10153060`) arriving while 21201 is active
+    // MUST be silenced so they never re-grant 10153060 or clobber client state!
+    confirm(&mut sandbox, 200, 11200);
+    assert!(srv_buff_begin(&mut sandbox, 10153060, 3000).is_none());
+    assert!(srv_buff_end(&mut sandbox, 10153060).is_none());
+    confirm(&mut sandbox, 201, 21201);
+    assert!(srv_buff_begin(&mut sandbox, 10153001, 2_147_483_647).is_none());
+
+    // Unrelated server buffs (e.g. 19121) still pass through untouched.
+    assert!(srv_buff_begin(&mut sandbox, 19121, 4000).is_some());
+    assert!(srv_buff_end(&mut sandbox, 19121).is_some());
+
+    // 4. Server sending slightly-early S_ABNORMALITY_END 10153001 while 21201 is still active locally:
+    // silenced without pushing a phantom receipt when local 21201 ends naturally.
+    assert!(srv_buff_end(&mut sandbox, 10153001).is_none());
+    assert!(sandbox.wait(900).contains(&"end 21201 type 0".to_owned()));
+    // Wait until receipt window clears, then verify Punch #1 -> Punch #2 (11201) -> 21202 emits 10153002.
+    assert!(sandbox.press(11200));
+    assert_eq!(
+        drain_names(&mut sandbox),
+        ["stage 11200", "buff+ 10153060 dur 3000"]
+    );
+    confirm(&mut sandbox, 202, 11200);
+    assert!(sandbox.press(11200));
+    assert_eq!(
+        drain_names(&mut sandbox),
+        ["end 11200", "buff- 10153060", "stage 11201", "buff+ 10153060 dur 3000"]
+    );
+    confirm(&mut sandbox, 203, 11201);
+    assert!(sandbox.press(21212));
+    assert_eq!(
+        drain_names(&mut sandbox),
+        ["end 11201", "buff- 10153060", "stage 21202", "buff+ 10153002 dur 2147483647"]
+    );
+    // Delayed server BEGIN/END for both Punches + 21202 BEGIN all silenced cleanly.
+    assert!(srv_buff_begin(&mut sandbox, 10153060, 3000).is_none());
+    assert!(srv_buff_end(&mut sandbox, 10153060).is_none());
+    assert!(srv_buff_begin(&mut sandbox, 10153060, 3000).is_none());
+    assert!(srv_buff_end(&mut sandbox, 10153060).is_none());
+    assert!(srv_buff_begin(&mut sandbox, 10153002, 2_147_483_647).is_none());
+
+    // 5. Rejected Punch (S_CANNOT_START_SKILL 11200) rolls back 10153060 and clears its begin receipt.
+    let Some(mut rej_box) = brawler_sandbox(10211, 95, 40) else { return; };
+    assert!(rej_box.press(11200));
+    assert_eq!(
+        drain_names(&mut rej_box),
+        ["stage 11200", "buff+ 10153060 dur 3000"]
+    );
+    assert!(rej_box
+        .packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":11200}}), false)
+        .1
+        .is_none());
+    assert_eq!(
+        drain_names(&mut rej_box),
+        ["end 11200", "buff- 10153060"]
+    );
+    // Since begin receipt was rolled back, a real server 10153060 would pass through normally.
+    assert!(srv_buff_begin(&mut rej_box, 10153060, 3000).is_some());
 }
 
 #[test]

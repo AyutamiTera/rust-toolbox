@@ -2,14 +2,22 @@
 //!
 //! Keeps all Flying Kick-specific data and state isolated so no other class or skill changes.
 use super::*;
+use std::collections::VecDeque;
 
 pub(super) const BRAWLER: u32 = 10;
+pub(super) const PUNCH: u32 = 1;
+pub(super) const COUNTER: u32 = 2;
 pub(super) const BULL_RUSH: u32 = 5;
 pub(super) const FLYING_KICK: u32 = 22;
 pub(super) const RHYTHMIC_BLOWS: u32 = 26;
 pub(super) const QUICK_DASH: u32 = 40;
 pub(super) const QUICK_DASH_CHAIN_BUFF: u32 = 10153150;
 pub(super) const QUICK_DASH_CHAIN_DURATION_MS: u64 = 6000;
+/// Hidden client redirect buff granted by Punch (`1-*`) so RMB (`21200`) sends Punch Counter (`21212`)
+/// instead of normal block (`21210`).
+pub(super) const PUNCH_COUNTER_READY_BUFF: u32 = 10153060;
+const PUNCH_COUNTER_READY_DURATION_MS: u64 = 3000;
+const PUNCH_COUNTER_ACTIVE_DURATION_MS: u64 = 2_147_483_647;
 pub(super) const APEX_DISABLE_ABNORMAL: u32 = 425100;
 pub(super) const APEX_CATEGORY: u32 = 9710;
 pub(super) const RHYTHMIC_ASPD_BUFF: u32 = 10153211;
@@ -87,6 +95,20 @@ pub(super) fn is_bull_rush(job: u32, skill_id: u32) -> bool {
 
 pub(super) fn is_quick_dash(job: u32, skill_id: u32) -> bool {
     job == BRAWLER && skill_id / 10000 == QUICK_DASH
+}
+
+/// Hidden redirect abnormality that the game client needs immediately on stage 0 so RMB (`21200`)
+/// routes Punch -> Punch Counter (`21212`) instead of normal block (`21210`), and routes RMB during
+/// Punch Counter (`21201..21204`) to rear-cancel `21211` instead of immediate-cancel `21210`.
+pub(super) fn client_buff_for_skill(job: u32, skill_id: u32) -> Option<(u32, u64)> {
+    if job != BRAWLER {
+        return None;
+    }
+    match (skill_id / 10000, skill_id % 100) {
+        (PUNCH, _) => Some((PUNCH_COUNTER_READY_BUFF, PUNCH_COUNTER_READY_DURATION_MS)),
+        (COUNTER, sub @ 1..=4) => Some((10153000 + sub, PUNCH_COUNTER_ACTIVE_DURATION_MS)),
+        _ => None,
+    }
 }
 
 /// Server-matched stage-0 `animSeq` for Bull Rush (`bulldozerSpeed = 340`, duration `2950 ms`).
@@ -365,6 +387,13 @@ pub(super) struct State {
     pub(super) rb_chain_until: Option<u64>,
     /// Predicted Rhythmic Blows ASPD buff (`10153211`) until `S_PLAYER_STAT_UPDATE` confirms the stacks.
     pub(super) rb_aspd_pred: Option<RbAspdPred>,
+    /// Currently active hidden client-emulated buff (`10153060` or `10153001..=10153004`)
+    /// and whether the server's matching `S_ABNORMALITY_END` already arrived early.
+    pub(super) active_client_buff: Option<(u32, bool)>,
+    /// Pending server `S_ABNORMALITY_BEGIN`/`REFRESH` receipts to silence for client-emulated buffs.
+    buff_begin_receipts: HashMap<u32, VecDeque<u64>>,
+    /// Pending server `S_ABNORMALITY_END` receipts to silence for client-emulated buffs.
+    buff_end_receipts: HashMap<u32, VecDeque<u64>>,
 }
 
 impl State {
@@ -506,6 +535,60 @@ impl State {
 
     pub(super) fn has_predicted_rb_chain(&self, now: u64) -> bool {
         self.rb_chain_until.is_some_and(|until| now < until)
+    }
+
+    pub(super) fn begin_client_buff(&mut self, id: u32, now: u64, wait: u64) -> Option<u32> {
+        let prev = self.active_client_buff.replace((id, false));
+        let until = now.saturating_add(wait);
+        if let Some((old, server_end_seen)) = prev {
+            if !server_end_seen {
+                self.buff_end_receipts.entry(old).or_default().push_back(until);
+            }
+        }
+        self.buff_begin_receipts.entry(id).or_default().push_back(until);
+        prev.map(|(old, _)| old)
+    }
+
+    pub(super) fn end_client_buff(&mut self, now: u64, wait: u64, rejected: bool) -> Option<u32> {
+        let (id, server_end_seen) = self.active_client_buff.take()?;
+        if rejected {
+            if let Some(queue) = self.buff_begin_receipts.get_mut(&id) {
+                queue.pop_back();
+            }
+        } else if !server_end_seen {
+            self.buff_end_receipts
+                .entry(id)
+                .or_default()
+                .push_back(now.saturating_add(wait));
+        }
+        Some(id)
+    }
+
+    /// Returns `true` when a server abnormality packet for a client-emulated Brawler buff
+    /// (`10153060`, `10153001..=10153004`) should be silenced so it never desyncs the client.
+    pub(super) fn reconcile_server_buff(&mut self, id: u32, ended: bool, now: u64) -> bool {
+        let map = if ended {
+            &mut self.buff_end_receipts
+        } else {
+            &mut self.buff_begin_receipts
+        };
+        if let Some(queue) = map.get_mut(&id) {
+            while queue.front().is_some_and(|until| *until < now) {
+                queue.pop_front();
+            }
+            if queue.pop_front().is_some() {
+                return true;
+            }
+        }
+        if ended {
+            if let Some((active_id, server_end_seen)) = self.active_client_buff.as_mut() {
+                if *active_id == id && !*server_end_seen {
+                    *server_end_seen = true;
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Computes Brawler's predicted attack speed matching SE's `_getPredictedAspd`.

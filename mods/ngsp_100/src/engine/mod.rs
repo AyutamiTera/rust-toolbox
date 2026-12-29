@@ -500,11 +500,12 @@ impl Ngsp {
                                     return CowHookOutcome::Pass;
                                 }
                                 if let Some(id) = hdr.u32("id") {
-                                    let _ = ngsp.handle(dispatch, name, |session, _| {
-                                        session.play.buff(id, name == "S_ABNORMALITY_END", (ngsp.clock)(), ngsp.timeout());
-                                        P::Pass
-                                    });
-                                    return CowHookOutcome::Pass;
+                                    return match ngsp.handle(dispatch, name, |session, _| {
+                                        session.play.buff(id, name == "S_ABNORMALITY_END", (ngsp.clock)(), ngsp.timeout())
+                                    }) {
+                                        P::Silenced => CowHookOutcome::Silenced,
+                                        _ => CowHookOutcome::Pass,
+                                    };
                                 }
                             }
                             "S_CREST_MESSAGE" => {
@@ -566,7 +567,7 @@ impl Ngsp {
                             }
                             _ => {
                                 if let Some(id) = integer(packet, "id") {
-                                    session.play.buff(id as u32, name == "S_ABNORMALITY_END", (ngsp.clock)(), ngsp.timeout());
+                                    return session.play.buff(id as u32, name == "S_ABNORMALITY_END", (ngsp.clock)(), ngsp.timeout());
                                 }
                             }
                         }

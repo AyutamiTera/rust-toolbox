@@ -14,6 +14,8 @@ const SERVER_ENDS: [i64; 20] = [2, 9, 13, 16, 19, 23, 25, 26, 29, 30, 31, 32, 37
 const INSTANT_CHARGE: u32 = 401701;
 const BERSERKER: u32 = 3;
 const MYSTIC: u32 = 7;
+const ABNORM_BEGIN: (&str, u32) = ("S_ABNORMALITY_BEGIN", 4);
+const ABNORM_END: (&str, u32) = ("S_ABNORMALITY_END", 1);
 
 /// Packets for the game, sent once nothing is locked anymore: other mods may answer them at once.
 pub(super) type Out = Vec<(&'static str, u32, Value)>;
@@ -104,11 +106,12 @@ pub(super) struct Play {
 
 impl Play {
     /// The server's word on a buff counts from here on.
-    pub(super) fn buff(&mut self, id: u32, ended: bool, now: u64, wait: u64) {
+    pub(super) fn buff(&mut self, id: u32, ended: bool, now: u64, wait: u64) -> P {
         self.brawler.on_abnormality(id, ended);
+        let silence = self.brawler.reconcile_server_buff(id, ended, now);
         if ended {
             self.lost.remove(&id);
-            return;
+            return if silence { P::Silenced } else { P::Pass };
         }
         // The answer to a buff that was given here already says nothing new. Any other one is
         // fresh, so what would have ended the old one later must not end this one.
@@ -116,6 +119,7 @@ impl Play {
         if !known && self.lost.get(&id).is_some_and(|(from, _)| *from > now) {
             self.lost.remove(&id);
         }
+        if silence { P::Silenced } else { P::Pass }
     }
     /// The skill that is played here now: what, its number and its part.
     pub(super) fn shown_here(&self) -> Option<(u32, u32, usize)> {
@@ -1244,6 +1248,17 @@ impl Ngsp {
             stage_packet["dest"] = json!(dest);
         }
         out.push((STAGE.0, STAGE.1, stage_packet));
+        if part == 0 {
+            if let Some((buff_id, duration)) = brawler::client_buff_for_skill(job, cast.skill.id) {
+                let game_id = self.library.game_id();
+                if let Some(prev) = session.play.brawler.begin_client_buff(buff_id, now, self.timeout()) {
+                    out.push((ABNORM_END.0, ABNORM_END.1, json!({"target": game_id, "id": prev})));
+                }
+                out.push((ABNORM_BEGIN.0, ABNORM_BEGIN.1, json!({
+                    "target": game_id, "source": game_id, "id": buff_id, "duration": duration, "stacks": 1
+                })));
+            }
+        }
 
         let speed = cast.motion.real;
         if truthy(&rule["enableVB"]) {
@@ -1345,6 +1360,12 @@ impl Ngsp {
                 "loc": at.loc, "w": at.w, "type": reason, "id": now.id
             })));
         }
+        if now.local {
+            let rejected = !play.confirmed && (reason == NO_ANSWER || reason == 2);
+            if let Some(buff_id) = play.brawler.end_client_buff((self.clock)(), self.timeout(), rejected) {
+                out.push((ABNORM_END.0, ABNORM_END.1, json!({"target": self.library.game_id(), "id": buff_id})));
+            }
+        }
         if reason == 0 && play.brawler.queued.is_some() {
             let should_replay = ended_fk.is_some()
                 || play
@@ -1379,6 +1400,9 @@ impl Ngsp {
         self.clear_brawler_queue(&mut session.play);
         if session.play.current.is_some_and(|now| now.local) {
             self.end(session, out, reason, 0.0, None);
+        }
+        if let Some((buff_id, _)) = session.play.brawler.active_client_buff.take() {
+            out.push((ABNORM_END.0, ABNORM_END.1, json!({"target": self.library.game_id(), "id": buff_id})));
         }
         self.stop_timers(&mut session.play);
         self.free_all(&mut session.play);
