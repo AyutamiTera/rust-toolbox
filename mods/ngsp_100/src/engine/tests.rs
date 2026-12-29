@@ -58,7 +58,11 @@ impl Sandbox {
                 {"attributes":{"id":10102,"class":"lancer","race":"human","gender":"male"}},
                 {"attributes":{"id":10104,"class":"berserker","race":"human","gender":"male"}},
                 {"attributes":{"id":10107,"class":"priest","race":"human","gender":"male"}},
-                {"attributes":{"id":10108,"class":"elementalist","race":"human","gender":"male"}}
+                {"attributes":{"id":10108,"class":"elementalist","race":"human","gender":"male"}},
+                {"attributes":{"id":10111,"class":"fighter","race":"human","gender":"male"}},
+                {"attributes":{"id":10211,"class":"fighter","race":"human","gender":"female"}},
+                {"attributes":{"id":10911,"class":"fighter","race":"popori","gender":"male"}},
+                {"attributes":{"id":11011,"class":"fighter","race":"popori","gender":"female"}}
             ]),
             json!([]),
             json!([]),
@@ -1191,4 +1195,474 @@ fn diagnostics_write_down_what_happened_around_a_mark() {
     sandbox.press(10100);
     sandbox.wait(1000);
     assert_eq!(size(), before);
+}
+
+fn brawler_sandbox(template_id: u32, base_aspd: u32, bonus_aspd: u32) -> Option<Sandbox> {
+    let mut sandbox = Sandbox::new()?;
+    sandbox.packet(
+        "S_LOGIN",
+        14,
+        json!({"gameId":111, "templateId":template_id, "alive":true, "name":"Brawler"}),
+        false,
+    );
+    sandbox.packet(
+        "S_SPAWN_ME",
+        3,
+        json!({"gameId":111, "alive":true, "loc":{"x":500,"y":600,"z":700}}),
+        false,
+    );
+    sandbox.library.seed_guide_reference(
+        json!({
+            "gameId":111, "templateId":template_id, "job":10, "alive":true,
+            "inven":{"weapon":true}, "attackSpeed":base_aspd, "attackSpeedBonus":bonus_aspd, "stamina":3000
+        }),
+        json!({"gameId":222}),
+    );
+    sandbox.dispatch.emitted_packets.clear();
+    Some(sandbox)
+}
+
+#[test]
+fn brawler_flying_kick_matches_se_dest_race_distance_natural_end_guard_and_slows() {
+    // Human M (10111): unchained 220100 moves 245.20863 with dest set and 32 ms natural end guard.
+    let Some(mut sandbox) = brawler_sandbox(10111, 100, 25) else { return; };
+    assert!(sandbox.press(220100));
+    let stage = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&stage).unwrap().id, 220100);
+    let F::Vec3(dest) = stage["dest"] else { panic!() };
+    assert!((dest.x - (500.0 + 245.20863)).abs() < 0.02 && dest.y == 600.0, "{dest:?}");
+    assert!(matches!(stage.get("animSeq"), Some(F::Array(seq)) if seq.is_empty()));
+
+    // C_PLAYER_LOCATION passes through unsilenced during Flying Kick (SE parity).
+    let loc_pkt = json!({
+        "loc":{"x":550,"y":600,"z":700}, "w":0, "lookDirection":0,
+        "dest":{"x":550,"y":600,"z":700}, "type":0, "jumpDistance":0, "inShuttle":false, "time":1000
+    });
+    assert!(sandbox.packet("C_PLAYER_LOCATION", 5, loc_pkt, false).1.is_some());
+
+    // Confirm server stage at +75 ms (rtt 50 ms -> jitter 25 ms -> adaptive margin 28 ms).
+    assert!(sandbox.wait(75).is_empty(), "No blind C_START_SKILL retries for Flying Kick");
+    let server_stage = json!({
+        "skill":220100, "gameId":111, "templateId":10111, "id":42, "stage":0,
+        "loc":{"x":500,"y":600,"z":700}, "dest":{"x":745.2086,"y":600,"z":700}, "w":0,
+        "speed":1.25, "projectileSpeed":1.25, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(sandbox.packet(STAGE.0, STAGE.1, server_stage, false).1.is_none());
+    assert_eq!(sandbox.actor.session.lock().unwrap().play.brawler.buffer_margin(), 28);
+
+    // 1815 / 1.25 = 1452 ms; natural end guard holds S_ACTION_END until 1452 + 32 = 1484 ms.
+    assert!(sandbox.wait(1483 - 75).is_empty());
+    sandbox.wait_for_end(245.20863);
+
+    // Human F (10211) uses 62.984356 KickerStart -> total 246.01639 (not Human M's 245.21).
+    let Some(mut fem) = brawler_sandbox(10211, 100, 0) else { return; };
+    assert!(fem.press(220100));
+    let fem_stage = fem.received(STAGE.0, STAGE.1);
+    let F::Vec3(fem_dest) = fem_stage["dest"] else { panic!() };
+    assert!((fem_dest.x - (500.0 + 246.01639)).abs() < 0.02, "{fem_dest:?}");
+
+    // Slowed (2063 = 0.9x -> >8 units lost): dest zeroed and clipped 3-part animSeq emitted.
+    let Some(mut slowed) = brawler_sandbox(10111, 100, 0) else { return; };
+    buff(&mut slowed, "S_ABNORMALITY_BEGIN", 2063);
+    assert!(slowed.press(220100));
+    let s_stage = slowed.received(STAGE.0, STAGE.1);
+    let F::Vec3(s_dest) = s_stage["dest"] else { panic!() };
+    assert_eq!((s_dest.x, s_dest.y, s_dest.z), (0.0, 0.0, 0.0));
+    let F::Array(seq) = &s_stage["animSeq"] else { panic!() };
+    assert_eq!(seq.len(), 3);
+}
+
+#[test]
+fn brawler_flying_kick_queues_cancel_windows_interpolates_midflight_and_guards_natural_end() {
+    let Some(mut sandbox) = brawler_sandbox(10111, 100, 25) else { return; };
+    let confirm = |sandbox: &mut Sandbox, id: u32, skill_id: u32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":1.25, "projectileSpeed":1.25, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+
+    // 1. Entering Flying Kick during Haymaker (60101, lockTime=500 -> 400 ms @ 1.25 + 16 ms buffer = 416 ms).
+    assert!(sandbox.press(60101));
+    assert_eq!(sandbox.shown(), ["play 60101 part 0"]);
+    confirm(&mut sandbox, 42, 60101);
+    assert!(sandbox.wait(200).is_empty());
+    // Pressed early at t=200: silenced and queued; Haymaker continues undisturbed.
+    assert!(!sandbox.press(220100));
+    assert!(sandbox.shown().is_empty());
+    assert!(sandbox.wait(215).is_empty());
+    // At t=416 ms, queued Flying Kick fires, chaining into 220130.
+    let fired = sandbox.wait(1);
+    assert_eq!(fired, ["end 60101 type 4", "play 220130 part 0", "C_START_SKILL 220100"]);
+
+    // 2. Exiting chained Flying Kick (220130, lockTime=300 -> 240 ms @ 1.25 + 16 ms = 256 ms).
+    assert!(sandbox.wait(100).is_empty());
+    assert!(!sandbox.press(90101), "Early Jackhammer queued while Flying Kick is locked");
+    assert!(sandbox.shown().is_empty());
+    assert!(sandbox.wait(155).is_empty());
+    // At elapsed=256 ms, Jackhammer cancels 220130 at its 7-sample interpolated mid-flight position!
+    let now = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+    sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+    let packets = std::mem::take(&mut sandbox.dispatch.emitted_packets);
+    let end_op = sandbox.dispatch.opcode_for_name(END.0).unwrap();
+    let stage_op = sandbox.dispatch.opcode_for_name(STAGE.0).unwrap();
+    let end_pkt = packets.iter().find(|p| p.opcode == end_op).unwrap();
+    let end = sandbox.dispatch.parse_packet(END.0, Some(END.1), &end_pkt.data).unwrap();
+    assert_eq!(skill(&end).unwrap().id, 220130);
+    assert_eq!(end["type"], F::Int32(4));
+    let F::Vec3(end_loc) = end["loc"] else { panic!() };
+    let expected_dist = f64::from(brawler::interpolated_distance(10111, 220130, 256, 1.25, 351.98465));
+    assert!(expected_dist > 70.0 && expected_dist < 150.0, "expected mid-flight dist: {expected_dist}");
+    assert!((end_loc.x - (500.0 + expected_dist)).abs() < 0.05, "{end_loc:?} vs {expected_dist}");
+    // Replayed Jackhammer starts from that interpolated mid-flight position.
+    let next_pkt = packets.iter().find(|p| p.opcode == stage_op).unwrap();
+    let next = sandbox.dispatch.parse_packet(STAGE.0, Some(STAGE.1), &next_pkt.data).unwrap();
+    assert_eq!(skill(&next).unwrap().id, 90130);
+    let F::Vec3(next_loc) = next["loc"] else { panic!() };
+    assert!((next_loc.x - end_loc.x).abs() < 0.05, "{next_loc:?} vs {end_loc:?}");
+
+    // 3. Natural end guard (32 ms) + server-driven follow-up (Quick Dash 400100).
+    let Some(mut guard_box) = brawler_sandbox(10111, 100, 25) else { return; };
+    assert!(guard_box.press(60101));
+    guard_box.shown();
+    confirm(&mut guard_box, 43, 60101);
+    guard_box.wait(420);
+    assert!(guard_box.press(220100));
+    assert_eq!(guard_box.shown(), ["end 60101 type 4", "play 220130 part 0"]);
+    confirm(&mut guard_box, 44, 220130);
+    // 1222 / 1.25 = 977 ms; enter guard window at t=985 ms (guard ends at 977 + 32 = 1009 ms).
+    assert!(guard_box.wait(985).is_empty());
+    assert!(!guard_box.press(400100), "Quick Dash queued during Flying Kick's 32 ms natural end guard");
+    assert!(guard_box.wait(23).is_empty());
+    // At t=1009 ms, Flying Kick ends naturally (type 0) and deferred Quick Dash replays to server.
+    assert_eq!(guard_box.wait(1), ["end 220130 type 0", "C_START_SKILL 400100"]);
+
+    // 4. MovingSkill (Provoke 130101) is canceled immediately by unchained 220100 (no queue, no connect chain).
+    let Some(mut mv_box) = brawler_sandbox(10111, 100, 25) else { return; };
+    assert!(mv_box.press(130101));
+    assert_eq!(mv_box.shown(), ["play 130101 part 0"]);
+    confirm(&mut mv_box, 45, 130101);
+    mv_box.wait(50);
+    assert!(mv_box.press(220100));
+    assert_eq!(mv_box.shown(), ["end 130101 type 6", "play 220100 part 0"]);
+}
+
+#[test]
+fn brawler_flying_kick_uses_predicted_rhythmic_blows_chain_and_aspd() {
+    let Some(mut sandbox) = brawler_sandbox(10111, 100, 20) else { return; };
+    let confirm = |sandbox: &mut Sandbox, id: u32, skill_id: u32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":1.2, "projectileSpeed":1.2, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+
+    // Chain Punch (10100) -> Rhythmic Blows (260100 -> 260102) without server buffs arriving.
+    assert!(sandbox.press(10100));
+    assert_eq!(sandbox.shown(), ["play 10100 part 0"]);
+    confirm(&mut sandbox, 50, 10100);
+    assert!(sandbox.wait(100).is_empty());
+    assert!(sandbox.press(260100));
+    assert_eq!(sandbox.shown(), ["end 10100 type 4", "play 260102 part 0"]);
+    confirm(&mut sandbox, 51, 260102);
+    // Let 260102 finish naturally (782 / 1.2 = 652 ms) so no skill is active when Flying Kick is pressed.
+    assert_eq!(sandbox.wait(660), ["end 260102 type 0"]);
+
+    // Press Flying Kick before server S_ABNORMALITY_BEGIN / S_PLAYER_STAT_UPDATE arrives:
+    // resolves to chained 220130 via predicted 10153191 AND runs at predicted +8% ASPD (1.28, not 1.20)!
+    assert!(sandbox.press(220100));
+    let stage = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&stage).unwrap().id, 220130);
+    let F::Float(speed) = stage["speed"] else { panic!() };
+    assert!((speed - 1.28).abs() < 0.005, "expected predicted 1.28 ASPD, got {speed}");
+
+    // Once server S_PLAYER_STAT_UPDATE updates bonus to 28, no double-counting occurs.
+    sandbox.library.seed_guide_reference(
+        json!({
+            "gameId":111, "templateId":10111, "job":10, "alive":true,
+            "inven":{"weapon":true}, "attackSpeed":100, "attackSpeedBonus":28, "stamina":3000
+        }),
+        json!({"gameId":222}),
+    );
+    let now = (sandbox.actor.clock)();
+    sandbox
+        .actor
+        .session
+        .lock()
+        .unwrap()
+        .play
+        .attack_speed_known(now, 100.0, 28.0, 1);
+    let after = sandbox
+        .actor
+        .session
+        .lock()
+        .unwrap()
+        .play
+        .brawler
+        .predicted_aspd(now, 100.0, 28.0, 0.0);
+    assert!((after - 1.28).abs() < 0.005, "expected 1.28 without double count, got {after}");
+}
+
+#[test]
+fn brawler_all_skills_speed_matrix_matches_server_replies() {
+    let rules = Rules::load().unwrap();
+    let aspd = 1.45;
+    let check_motion = |template: u32, skill_id: u32, buffs: &[u32], exp_spd: f64, exp_anim: f64, exp_real: f64| {
+        let book = rules.for_template(template).unwrap().unwrap();
+        let rule = rules.skill(&book, skill_id).unwrap_or_else(|| panic!("missing rule {skill_id}"));
+        assert!(data::played(&rule), "expected {skill_id} to be played");
+        let motion = timing::Effects {
+            rules: &rules.effects,
+            abnormalities: buffs,
+            passives: &HashSet::default(),
+            talents: &std::collections::BTreeMap::new(),
+            polishing: &HashSet::default(),
+        }
+        .motion("C_START_SKILL", book.job, skill_id / 10000, aspd, &rule)
+        .unwrap_or_else(|| panic!("no motion for {skill_id}"));
+        assert!(
+            (motion.speed - exp_spd).abs() < 0.001
+                && (motion.animation_speed - exp_anim).abs() < 0.001
+                && (motion.real - exp_real).abs() < 0.001,
+            "tpl={template} skill={skill_id}: got ({}, {}, {}), expected ({exp_spd}, {exp_anim}, {exp_real})",
+            motion.speed, motion.animation_speed, motion.real
+        );
+    };
+
+    for template in [10111, 10211, 10911, 11011] {
+        // ASPD-scaled skills (including Punch 11130 & Haymaker 60730 with legacy bool fixedSpeed stripped,
+        // and Piledriver 81030 / 81101 / 81102 / 81131).
+        for id in [
+            10100, 10101, 10102, 10103, 11130, 10131, 10132,
+            20101, 20102, 20103, 20104,
+            40100, 40130,
+            60101, 60102, 60730, 61130, 61131,
+            70100, 70130,
+            81101, 81102, 81030, 81131,
+            100100, 100130,
+            120100,
+            140101, 140102, 140130,
+            160101, 160102, 160130,
+            180101, 180130,
+            220100, 220130,
+            240101, 240102, 240130, 240131,
+            260100, 260101, 260102, 260103, 260104, 260105, 260106, 260107,
+            9010100,
+        ] {
+            check_motion(template, id, &[], aspd, aspd, aspd);
+        }
+        // One-Inch Punch with type-235 skill speed buff 10153540 (+20% -> aspd * 1.2).
+        for id in [240101, 240102, 240130, 240131] {
+            check_motion(template, id, &[10153540], aspd * 1.2, aspd * 1.2, aspd * 1.2);
+        }
+        // Server ignoreAttackSpeed: true skills -> (1.0, 1.0, 1.0), including Piledriver Rank XI chained (81130).
+        for id in [
+            20110, 21210, 20111, 21211,
+            50100, 50900,
+            81130,
+            90101, 91201, 90102, 91202, 90130, 91230, 90131, 91231,
+        ] {
+            check_motion(template, id, &[], 1.0, 1.0, 1.0);
+        }
+        // movingSkill (`movable: true`): S_ACTION_STAGE sends (1.0, 1.0) while stage timer runs at `aspd`.
+        for id in [130101, 130102, 190101, 190102, 210101, 210102, 9020100, 9100100] {
+            check_motion(template, id, &[], 1.0, 1.0, aspd);
+        }
+    }
+
+    // Verify sandbox playback for fixed-speed Piledriver 81130 vs ASPD-scaled 81101,
+    // and corrected durations for Punch 2nd hit (10101: 1276.83 ms) and Counterpunch (100100: 1805.83 ms).
+    let Some(mut sandbox) = brawler_sandbox(10111, 100, 50) else { return; };
+    open_chat(&mut sandbox);
+    sandbox.dispatch.emitted_packets.clear();
+    let confirm = |sandbox: &mut Sandbox, id: u32, skill_id: u32, speed: f32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":speed, "projectileSpeed":speed, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+
+    // Unchained Piledriver 81101 plays at 1.5x; chained from Punch 10100 -> 81130 plays at fixed 1.0x (1966 ms)!
+    assert!(sandbox.press(81101));
+    let unchained = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&unchained).unwrap().id, 81101);
+    assert_eq!(unchained["speed"], F::Float(1.5));
+    confirm(&mut sandbox, 80, 81101, 1.5);
+    assert!(sandbox.press(10100));
+    sandbox.shown();
+    confirm(&mut sandbox, 81, 10100, 1.5);
+    assert!(sandbox.press(81101));
+    let packets = std::mem::take(&mut sandbox.dispatch.emitted_packets);
+    let stage_op = sandbox.dispatch.opcode_for_name(STAGE.0).unwrap();
+    let chained_pkt = packets.iter().find(|p| p.opcode == stage_op).unwrap();
+    let chained = sandbox.dispatch.parse_packet(STAGE.0, Some(STAGE.1), &chained_pkt.data).unwrap();
+    assert_eq!(skill(&chained).unwrap().id, 81130);
+    assert_eq!(chained["speed"], F::Float(1.0));
+    assert_eq!(chained["projectileSpeed"], F::Float(1.0));
+    confirm(&mut sandbox, 82, 81130, 1.0);
+    // 1966 ms at fixed 1.0x (not 1311 ms at 1.5x!).
+    assert!(sandbox.wait(1965).is_empty());
+    assert_eq!(sandbox.wait(1), ["end 81130 type 0"]);
+
+    // Punch 2nd hit (10101): 1276.83 / 1.5 = 851.22 -> ceil 852 ms (not 1575 / 1.5 = 1050 ms).
+    assert!(sandbox.press(10100));
+    sandbox.shown();
+    confirm(&mut sandbox, 83, 10100, 1.5);
+    assert!(sandbox.press(10100));
+    let p2 = sandbox.shown();
+    assert_eq!(p2, ["end 10100 type 4", "play 10101 part 0"]);
+    confirm(&mut sandbox, 84, 10101, 1.5);
+    assert!(sandbox.wait(851).is_empty());
+    assert_eq!(sandbox.wait(1), ["end 10101 type 0"]);
+
+    // Counterpunch (100100): 1805.83 / 1.5 = 1203.88 -> ceil 1204 ms (not 1856 / 1.5 = 1238 ms).
+    buff(&mut sandbox, "S_ABNORMALITY_BEGIN", 10153000);
+    assert!(sandbox.press(100100));
+    sandbox.shown();
+    confirm(&mut sandbox, 85, 100100, 1.5);
+    assert!(sandbox.wait(1203).is_empty());
+    assert_eq!(sandbox.wait(1), ["end 100100 type 0"]);
+}
+
+#[test]
+fn brawler_rhythmic_blows_predicted_aspd_applies_to_all_skills_and_survives_unrelated_stat_updates() {
+    let Some(mut sandbox) = brawler_sandbox(10111, 100, 20) else { return; };
+    let confirm = |sandbox: &mut Sandbox, id: u32, skill_id: u32, speed: f32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":speed, "projectileSpeed":speed, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+
+    // 1. Cast Punch (10100) -> Rhythmic Blows (260102) which predicts 1 stack of 10153211 (+8 -> 1.28).
+    assert!(sandbox.press(10100));
+    sandbox.shown();
+    confirm(&mut sandbox, 90, 10100, 1.2);
+    assert!(sandbox.press(260100));
+    assert_eq!(sandbox.shown(), ["end 10100 type 4", "play 260102 part 0"]);
+    confirm(&mut sandbox, 91, 260102, 1.2);
+
+    // Unrelated S_PLAYER_STAT_UPDATE (e.g. Rage tick with unchanged 100+20 ASPD) MUST NOT wipe prediction!
+    let now = (sandbox.actor.clock)();
+    sandbox
+        .actor
+        .session
+        .lock()
+        .unwrap()
+        .play
+        .attack_speed_known(now, 100.0, 20.0, 0);
+
+    // Follow up with One-Inch Punch (240101 -> 240130) with Haymaker speed buff 10153540 (+20%):
+    // must combine predicted 1.28 ASPD * 1.2 = 1.536!
+    buff(&mut sandbox, "S_ABNORMALITY_BEGIN", 10153540);
+    assert!(sandbox.press(240101));
+    let packets = std::mem::take(&mut sandbox.dispatch.emitted_packets);
+    let stage_op = sandbox.dispatch.opcode_for_name(STAGE.0).unwrap();
+    let oip_pkt = packets.iter().find(|p| p.opcode == stage_op).unwrap();
+    let oip = sandbox.dispatch.parse_packet(STAGE.0, Some(STAGE.1), &oip_pkt.data).unwrap();
+    assert_eq!(skill(&oip).unwrap().id, 240130);
+    let F::Float(oip_speed) = oip["speed"] else { panic!() };
+    assert!((oip_speed - (1.28 * 1.2)).abs() < 0.005, "expected 1.536, got {oip_speed}");
+
+    // 2. Multi-hit in-flight reconciliation + base=90 truncation accuracy + unknown-ASPD guard.
+    let mut state = brawler::State::default();
+    assert_eq!(state.predicted_aspd(1000, 0.0, 0.0, 0.0), 0.0, "unknown ASPD returns 0.0");
+    // Cast 260102 (stack 0 -> 1) and 260103 (stack 1 -> 2) at base=90, bonus=30 (total=120).
+    state.on_rhythmic_blows_cast(260102, 1000, 0, 120.0);
+    assert!((state.predicted_aspd(1010, 90.0, 30.0, 0.0) - 1.27).abs() < 1e-6);
+    state.on_rhythmic_blows_cast(260103, 1050, 0, 120.0);
+    assert!((state.predicted_aspd(1060, 90.0, 30.0, 0.0) - 1.34).abs() < 1e-6);
+    // Unrelated stat update leaves both in-flight stacks intact.
+    state.on_stat_update(1070, 90.0, 30.0, 0);
+    assert!((state.predicted_aspd(1075, 90.0, 30.0, 0.0) - 1.34).abs() < 1e-6);
+    // Server confirms stack 1 (+7 -> bonus=37) while stack 2 is still in flight -> still predicts 1.34 (no double-count)!
+    state.on_stat_update(1090, 90.0, 37.0, 1);
+    assert!((state.predicted_aspd(1095, 90.0, 37.0, 0.0) - 1.34).abs() < 1e-6);
+    // Server confirms stack 2 (+7 -> bonus=44) -> clears prediction cleanly, stays 1.34.
+    state.on_stat_update(1120, 90.0, 44.0, 2);
+    assert!(state.rb_aspd_pred.is_none());
+    assert!((state.predicted_aspd(1125, 90.0, 44.0, 0.0) - 1.34).abs() < 1e-6);
+    // Stack 4 -> 5 at base=90 jumps by trunc(5*7.2) - trunc(4*7.2) = 36 - 28 = +8 (exact SE match).
+    state.on_rhythmic_blows_cast(260106, 2000, 4, 148.0);
+    assert!((state.predicted_aspd(2010, 90.0, 58.0, 0.0) - 1.56).abs() < 1e-6);
+}
+
+#[test]
+fn brawler_flying_kick_handles_disabled_apex_cooldown_rollback_and_early_server_end() {
+    let Some(mut sandbox) = brawler_sandbox(10111, 100, 0) else { return; };
+
+    // 1. Disabled Apex category (9710) or buff 425100 rejects locally with S_CANNOT_START_SKILL.
+    sandbox.packet("S_SKILL_CATEGORY", 3, json!({"category":9710,"enabled":false}), false);
+    assert!(!sandbox.press(220100));
+    assert_eq!(sandbox.shown(), ["S_CANNOT_START_SKILL 220100"]);
+    sandbox.packet("S_SKILL_CATEGORY", 3, json!({"category":9710,"enabled":true}), false);
+    buff(&mut sandbox, "S_ABNORMALITY_BEGIN", 425100);
+    assert!(!sandbox.press(220100));
+    assert_eq!(sandbox.shown(), ["S_CANNOT_START_SKILL 220100"]);
+    buff(&mut sandbox, "S_ABNORMALITY_END", 425100);
+
+    // 2. Server rejection ends Flying Kick with type 2 immediately and restores suspended Haymaker!
+    assert!(sandbox.press(60101));
+    assert_eq!(sandbox.shown(), ["play 60101 part 0"]);
+    let haymaker_srv = json!({
+        "skill":60101, "gameId":111, "templateId":10111, "id":60, "stage":0,
+        "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+        "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(sandbox.packet(STAGE.0, STAGE.1, haymaker_srv, false).1.is_none());
+    sandbox.wait(520);
+    assert!(sandbox.press(220100));
+    assert_eq!(sandbox.shown(), ["end 60101 type 4", "play 220130 part 0"]);
+    sandbox.wait(30);
+    assert!(sandbox
+        .packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":220100}}), false)
+        .1
+        .is_none());
+    assert_eq!(sandbox.shown(), ["end 220130 type 2"]);
+    // Haymaker's remaining timer (stage 0 length 1022 ms - 550 ms elapsed = 472 ms) was restored!
+    assert_eq!(sandbox.wait(472), ["play 60101 part 1"]);
+
+    // 3. Pending cooldown guard & SE local_application cooldown adjustment + early server S_ACTION_END(0).
+    let Some(mut cd_box) = brawler_sandbox(10111, 100, 0) else { return; };
+    assert!(cd_box.press(220100));
+    cd_box.shown();
+    // Server confirms at +40 ms and sends S_START_COOLTIME_SKILL(8000): subtracts elapsed 40 ms -> 7960 ms.
+    cd_box.wait(40);
+    let srv_stage = json!({
+        "skill":220100, "gameId":111, "templateId":10111, "id":77, "stage":0,
+        "loc":{"x":500,"y":600,"z":700}, "dest":{"x":745.2086,"y":600,"z":700}, "w":0,
+        "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(cd_box.packet(STAGE.0, STAGE.1, srv_stage, false).1.is_none());
+    let (_, cd_out) = cd_box.packet(
+        "S_START_COOLTIME_SKILL",
+        3,
+        json!({"skill":{"type":1,"id":220100},"cooldown":8000}),
+        false,
+    );
+    let cd_pkt = cd_box
+        .dispatch
+        .parse_packet("S_START_COOLTIME_SKILL", Some(3), &cd_out.unwrap())
+        .unwrap();
+    assert_eq!(integer(&cd_pkt, "cooldown"), Some(7960));
+
+    // Early server S_ACTION_END(type 0) while Flying Kick is still active finishes immediately at server loc!
+    cd_box.wait(100);
+    let srv_end = json!({
+        "id":77, "gameId":111, "templateId":10111, "type":0, "skill":220130,
+        "loc":{"x":851.98,"y":600,"z":700}, "w":0
+    });
+    assert!(cd_box.packet(END.0, END.1, srv_end, false).1.is_none());
+    let end = cd_box.received(END.0, END.1);
+    assert_eq!(end["type"], F::Int32(0));
+    let F::Vec3(loc) = end["loc"] else { panic!() };
+    assert!((loc.x - 851.98).abs() < 0.05, "{loc:?}");
 }

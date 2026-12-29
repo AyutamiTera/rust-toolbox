@@ -19,7 +19,7 @@ const MYSTIC: u32 = 7;
 pub(super) type Out = Vec<(&'static str, u32, Value)>;
 
 #[derive(Clone)]
-struct Cast {
+pub(super) struct Cast {
     skill: SkillId,
     rule: Arc<Value>,
     stage: usize,
@@ -31,20 +31,35 @@ struct Cast {
 
 /// What the character does now, played here or by the server.
 #[derive(Clone, Copy)]
-struct Action {
+pub(super) struct Action {
     skill: SkillId,
     id: u32,
     stage: usize,
     local: bool,
     air: bool,
+    started_at: u64,
+    speed: f64,
 }
 
 #[derive(Clone, Copy)]
-struct Position {
-    loc: Vec3,
-    w: f64,
+pub(super) struct Position {
+    pub(super) loc: Vec3,
+    pub(super) w: f64,
     /// It is from the middle of a skill, so the skill's own distance isn't added.
     exact: bool,
+}
+
+#[derive(Clone)]
+pub(super) enum PlannedNext {
+    NextPart(Cast),
+    End { distance: f64, facing: Option<f64> },
+}
+
+#[derive(Clone)]
+pub(super) struct PlannedStage {
+    pub(super) action_id: u32,
+    pub(super) at: u64,
+    pub(super) next: PlannedNext,
 }
 
 #[derive(Default)]
@@ -74,6 +89,7 @@ pub(super) struct Play {
     stage_timer: Option<u64>,
     answer_timer: Option<u64>,
     retry_timer: Option<u64>,
+    planned: Option<PlannedStage>,
     chained_active: bool,
     chained_pending: bool,
     pub(super) carried: bool,
@@ -83,11 +99,13 @@ pub(super) struct Play {
     /// Attack speed from a skill, and from when.
     speed: Option<(u64, f64)>,
     rules: HashMap<u32, Option<Arc<Value>>>,
+    pub(super) brawler: brawler::State,
 }
 
 impl Play {
     /// The server's word on a buff counts from here on.
     pub(super) fn buff(&mut self, id: u32, ended: bool, now: u64, wait: u64) {
+        self.brawler.on_abnormality(id, ended);
         if ended {
             self.lost.remove(&id);
             return;
@@ -103,8 +121,9 @@ impl Play {
     pub(super) fn shown_here(&self) -> Option<(u32, u32, usize)> {
         self.current.filter(|now| now.local).map(|now| (now.skill.id, now.id, now.stage))
     }
-    pub(super) fn attack_speed_known(&mut self) {
+    pub(super) fn attack_speed_known(&mut self, now: u64, base_aspd: f64, bonus_aspd: f64, rb_stacks: u64) {
         self.speed = None;
+        self.brawler.on_stat_update(now, base_aspd, bonus_aspd, rb_stacks);
     }
 }
 
@@ -204,10 +223,7 @@ impl Ngsp {
         }
     }
 
-    fn rule(&self, session: &mut Session, skill: SkillId) -> Option<Arc<Value>> {
-        if skill.npc || skill.kind != 1 {
-            return None;
-        }
+    fn ensure_book(&self, session: &mut Session) {
         let template = self.library.template_id();
         if session.template != Some(template) {
             match self.rules.for_template(template) {
@@ -220,10 +236,125 @@ impl Ngsp {
             session.template = Some(template);
             session.play.rules.clear();
         }
+    }
+
+    fn rule(&self, session: &mut Session, skill: SkillId) -> Option<Arc<Value>> {
+        if skill.npc || skill.kind != 1 {
+            return None;
+        }
+        self.ensure_book(session);
         let book = session.book.as_ref()?;
         session.play.rules.entry(skill.id)
             .or_insert_with(|| self.rules.skill(book, skill.id).filter(data::played).map(Arc::new))
             .clone()
+    }
+
+    fn clear_brawler_queue(&self, play: &mut Play) {
+        self.cancel(&mut play.brawler.queue_timer);
+        play.brawler.queued = None;
+    }
+
+    fn schedule_brawler_queue(self: &Arc<Self>, play: &mut Play, delay_ms: u64) {
+        self.cancel(&mut play.brawler.queue_timer);
+        if play.brawler.queued.is_none() {
+            return;
+        }
+        let actor = Arc::downgrade(self);
+        let timer = if delay_ms == 0 {
+            self.runtime.clone().defer(&self.owner, move |_, dispatch, _| {
+                let Some(actor) = actor.upgrade() else {
+                    return Ok(());
+                };
+                actor.replay_brawler_queue(dispatch)
+            })
+        } else {
+            self.runtime.clone().timer(&self.owner, delay_ms, None, move |_, dispatch, _| {
+                let Some(actor) = actor.upgrade() else {
+                    return Ok(());
+                };
+                actor.replay_brawler_queue(dispatch)
+            })
+        };
+        play.brawler.queue_timer = timer
+            .map_err(|error| self.runtime.record_error(format!("NGSP queue timer: {error:#}")))
+            .ok();
+    }
+
+    fn replay_brawler_queue(self: &Arc<Self>, dispatch: &mut Dispatch) -> Result<()> {
+        let now = (self.clock)();
+        let queued = {
+            let mut session = self.session.lock().unwrap();
+            session.play.brawler.queue_timer = None;
+            let Some(mut queued) = session.play.brawler.queued.take() else {
+                return Ok(());
+            };
+            if !self.playing(&session) || !self.library.alive() {
+                return Ok(());
+            }
+            let loc = if let Some(fk) = session.play.brawler.active {
+                fk.position_at(now).0
+            } else if let Some(pos) = session.play.position {
+                pos.loc
+            } else {
+                let v = self.library.player_loc_json();
+                Vec3 {
+                    x: v["x"].as_f64().unwrap_or(0.0),
+                    y: v["y"].as_f64().unwrap_or(0.0),
+                    z: v["z"].as_f64().unwrap_or(0.0),
+                }
+            };
+            brawler::update_replay_loc(queued.name, &mut queued.fields, loc);
+            queued
+        };
+        let packet = toolbox_plugin::packet::event(
+            dispatch,
+            queued.name,
+            queued.version,
+            &queued.fields,
+        )?;
+        self.show(dispatch, |session, out| {
+            if matches!(
+                self.press_inner(session, out, queued.name, queued.version, &packet, true),
+                P::Pass
+            ) {
+                out.push((queued.name, queued.version, queued.fields));
+            }
+        })
+    }
+
+    fn brawler_rtt(&self) -> f64 {
+        let mut samples = self.ping.samples();
+        samples.retain(|sample| sample.is_finite() && *sample > 0.0);
+        if let Some(min) = samples.into_iter().reduce(f64::min) {
+            return min;
+        }
+        let avg = self.ping.avg();
+        if avg.is_finite() && avg > 0.0 {
+            return avg;
+        }
+        self.latency()
+    }
+
+    fn arm_planned_stage(self: &Arc<Self>, session: &mut Session, planned: PlannedStage, delay: f64) {
+        let action_id = planned.action_id;
+        session.play.planned = Some(planned.clone());
+        let timer = match planned.next {
+            PlannedNext::NextPart(cast) => self.later(delay, move |actor, session, out| {
+                session.play.stage_timer = None;
+                if session.play.current.is_some_and(|now| now.local && now.id == action_id) {
+                    session.play.planned = None;
+                    actor.play_part(session, out, cast.clone());
+                }
+            }),
+            PlannedNext::End { distance, facing } => self.later(delay, move |actor, session, out| {
+                session.play.stage_timer = None;
+                if session.play.current.is_some_and(|now| now.local && now.id == action_id) {
+                    session.play.planned = None;
+                    actor.end(session, out, 0, distance, facing);
+                }
+            }),
+        };
+        session.play.stage_timer = timer;
     }
 
     pub(super) fn has(&self, play: &Play, id: u32) -> bool {
@@ -439,11 +570,91 @@ impl Ngsp {
 
     /// A press of the player. `Silenced`: the server doesn't get it.
     pub(super) fn press(self: &Arc<Self>, session: &mut Session, out: &mut Out, name: &'static str, version: u32, packet: &Packet) -> P {
+        self.press_inner(session, out, name, version, packet, false)
+    }
+
+    fn press_inner(self: &Arc<Self>, session: &mut Session, out: &mut Out, name: &'static str, version: u32, packet: &Packet, replaying_queued: bool) -> P {
         let Some(pressed) = skill(packet).filter(|skill| skill.kind == 1 && !skill.npc && skill.id != 0) else {
             return P::Pass;
         };
         if !self.playing(session) {
             return self.leave(pressed, "NGSP is off or it cannot be played now");
+        }
+        self.ensure_book(session);
+        let job = session.book.as_ref().map_or(0, |book| book.job);
+        let letting_go = name == "C_PRESS_SKILL" && packet.get("press") != Some(&F::Bool(true));
+        if !replaying_queued && job == brawler::BRAWLER {
+            if letting_go {
+                let queued_same_press = session.play.brawler.queued.as_ref().is_some_and(|q| {
+                    q.name == "C_PRESS_SKILL"
+                        && q.fields
+                            .get("skill")
+                            .and_then(|v| v.as_u64().or_else(|| v.get("id").and_then(Value::as_u64)))
+                            .is_some_and(|id| base(id as u32) == base(pressed.id))
+                });
+                if queued_same_press {
+                    self.clear_brawler_queue(&mut session.play);
+                }
+            } else {
+                self.clear_brawler_queue(&mut session.play);
+            }
+        }
+        let is_fk = brawler::is_flying_kick(job, pressed.id);
+        let me = &self.model.me;
+        // Exiting an active Flying Kick: enforce SE's cancel window (`lockTime` + adaptive start
+        // buffer) and 32 ms natural end guard, including for server-driven follow-ups like Quick Dash.
+        if job == brawler::BRAWLER && !letting_go && !is_fk {
+            if let Some(fk) = session.play.brawler.active.filter(|fk| {
+                session
+                    .play
+                    .current
+                    .is_some_and(|now| now.local && now.id == fk.local_id)
+            }) {
+                let now = (self.clock)();
+                if self.library.alive()
+                    && !me.mounted()
+                    && !me.on_pegasus()
+                    && !self.cooling(session, pressed.id)
+                {
+                    if fk.in_natural_end_guard(now) {
+                        let delay = (fk.natural_end_at + brawler::NATURAL_END_GUARD_MS)
+                            .saturating_sub(now);
+                        session.play.brawler.queued = Some(brawler::QueuedPress {
+                            name,
+                            version,
+                            fields: Value::Object(toolbox_plugin::game_model::packet(packet)),
+                            is_flying_kick: false,
+                        });
+                        self.schedule_brawler_queue(&mut session.play, delay.max(1));
+                        return P::Silenced;
+                    }
+                    let boundary = brawler::divide_animation_time(
+                        brawler::pending_lock_time(fk.skill_id),
+                        fk.speed,
+                    );
+                    let target_elapsed = boundary + session.play.brawler.buffer_margin();
+                    let elapsed = now.saturating_sub(fk.started_at);
+                    if elapsed < target_elapsed {
+                        let delay = target_elapsed - elapsed;
+                        let target_at = now + delay;
+                        let wait = if target_at >= fk.natural_end_at {
+                            (fk.natural_end_at + brawler::NATURAL_END_GUARD_MS)
+                                .saturating_sub(now)
+                                .max(1)
+                        } else {
+                            delay
+                        };
+                        session.play.brawler.queued = Some(brawler::QueuedPress {
+                            name,
+                            version,
+                            fields: Value::Object(toolbox_plugin::game_model::packet(packet)),
+                            is_flying_kick: false,
+                        });
+                        self.schedule_brawler_queue(&mut session.play, wait);
+                        return P::Silenced;
+                    }
+                }
+            }
         }
         let Some(mut rule) = self.rule(session, pressed) else {
             return self.leave(pressed, "left to the server");
@@ -455,8 +666,6 @@ impl Ngsp {
             return P::Pass;
         }
         let at = Position { loc: *loc, w: *w, exact: false };
-        let job = session.book.as_ref().map_or(0, |book| book.job);
-        let letting_go = name == "C_PRESS_SKILL" && packet.get("press") != Some(&F::Bool(true));
         let instant = job == BERSERKER && base(pressed.id) == 10 && self.has(&session.play, INSTANT_CHARGE);
         if letting_go && !(session.play.chained_active && job == BERSERKER && base(pressed.id) == 15) {
             if !session.play.confirmed
@@ -480,7 +689,17 @@ impl Ngsp {
             }
             return P::Pass;
         }
-        let me = &self.model.me;
+        if is_fk {
+            let now = (self.clock)();
+            if session.disabled_categories.contains(&brawler::APEX_CATEGORY)
+                || self.has(&session.play, brawler::APEX_DISABLE_ABNORMAL)
+            {
+                return self.refuse(pressed, "disabled category", out);
+            }
+            if self.cooling(session, pressed.id) || session.play.brawler.has_pending_cooldown(now) {
+                return self.refuse(pressed, "cooldown", out);
+            }
+        }
         if !self.library.alive() || me.mounted() || me.on_pegasus()
             || (truthy(&rule["onlyOutOfCombat"]) && self.library.in_combat())
             || (truthy(&rule["needWeapon"]) && !self.library.has_weapon())
@@ -504,13 +723,96 @@ impl Ngsp {
                 return P::Pass;
             }
         }
+        // Entering Flying Kick during another Brawler skill: queue until prior `lockTime` + adaptive
+        // buffer opens (skipping `movingSkill` which `immediatecancel` replaces immediately).
+        if is_fk {
+            let now = (self.clock)();
+            if let Some(fk) = session.play.brawler.active.filter(|fk| {
+                session
+                    .play
+                    .current
+                    .is_some_and(|cur| cur.local && cur.id == fk.local_id)
+            }) {
+                if fk.in_natural_end_guard(now) {
+                    let delay = (fk.natural_end_at + brawler::NATURAL_END_GUARD_MS)
+                        .saturating_sub(now)
+                        .max(1);
+                    session.play.brawler.queued = Some(brawler::QueuedPress {
+                        name,
+                        version,
+                        fields: Value::Object(toolbox_plugin::game_model::packet(packet)),
+                        is_flying_kick: true,
+                    });
+                    self.schedule_brawler_queue(&mut session.play, delay);
+                    return P::Silenced;
+                }
+            } else if let Some(cur) = session.play.current {
+                if cur.skill.kind == 1
+                    && !self.rules.shared(cur.skill.id)
+                    && base(cur.skill.id) != brawler::FLYING_KICK
+                {
+                    let is_moving_skill = session
+                        .book
+                        .as_ref()
+                        .and_then(|book| book.real_type(cur.skill.id))
+                        == Some("movingSkill");
+                    if !is_moving_skill {
+                        let lock_time = session
+                            .book
+                            .as_ref()
+                            .map_or(0.0, |book| book.lock_time(cur.skill.id));
+                        if lock_time > 0.0 {
+                            let boundary = brawler::divide_animation_time(lock_time, cur.speed);
+                            let target_elapsed = boundary + session.play.brawler.buffer_margin();
+                            let elapsed = now.saturating_sub(cur.started_at);
+                            if elapsed < target_elapsed {
+                                let delay = target_elapsed - elapsed;
+                                session.play.brawler.queued = Some(brawler::QueuedPress {
+                                    name,
+                                    version,
+                                    fields: Value::Object(toolbox_plugin::game_model::packet(packet)),
+                                    is_flying_kick: true,
+                                });
+                                self.schedule_brawler_queue(&mut session.play, delay);
+                                return P::Silenced;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         match self.interrupts(&mut session.play, &rule, pressed.id, job) {
             Some(true) => {}
             Some(false) => return self.refuse(pressed, "the skill before can't be stopped", out),
             None => return self.leave(pressed, "the character is hit"),
         }
         let before = session.play.current.map(|action| action.skill.id);
-        let chain = self.chain(&session.play, &rule, before);
+        let chain = if is_fk {
+            let now = (self.clock)();
+            let repeat_blocked = session
+                .play
+                .brawler
+                .last_chained_at
+                .is_some_and(|at| now.saturating_sub(at) < brawler::ABNORMAL_CHAIN_REPEAT_MS);
+            let has_rb_buff = !repeat_blocked
+                && (session.play.brawler.has_predicted_rb_chain(now)
+                    || brawler::RHYTHMIC_CHAIN_BUFFS
+                        .iter()
+                        .any(|id| self.has(&session.play, *id)));
+            if has_rb_buff {
+                Chain { to: Some(30), arrow: false, by_buff: true }
+            } else {
+                Chain {
+                    to: after(&rule["chains"], before)
+                        .and_then(Value::as_u64)
+                        .map(|id| id as u32),
+                    arrow: false,
+                    by_buff: false,
+                }
+            }
+        } else {
+            self.chain(&session.play, &rule, before)
+        };
         let mut target = pressed;
         if let Some(to) = chain.to {
             target = if to >= 100 { plain(to) } else { with_sub(pressed, to) };
@@ -571,6 +873,20 @@ impl Ngsp {
         }
 
         // From here on it is played.
+        if is_fk {
+            // Snapshot any prior local skill so a server rejection can restore it cleanly (SE rollback).
+            session.play.brawler.suspended = session
+                .play
+                .current
+                .filter(|cur| cur.local && base(cur.skill.id) != brawler::FLYING_KICK)
+                .map(|action| brawler::SuspendedPrior {
+                    action,
+                    position: session.play.position,
+                    planned: session.play.planned.clone(),
+                    action_id: session.play.action,
+                    confirmed: session.play.confirmed,
+                });
+        }
         session.play.position = Some(at);
         if packet.get("continue") == Some(&F::Bool(true)) {
             self.stop_timers(&mut session.play);
@@ -580,6 +896,22 @@ impl Ngsp {
         self.lock(&mut session.play, &rule, base(pressed.id), motion.real);
         let ready = rule["canInstantCharge"]["abnormal"].as_u64().is_some_and(|id| buffs.contains(&(id as u32)));
         let wait = self.timeout();
+        if is_fk {
+            let now = (self.clock)();
+            session.play.brawler.pending_cooldown = Some((now, now.saturating_add(wait)));
+            if sub(target.id) == 30 {
+                session.play.brawler.last_chained_at = Some(now);
+            }
+        } else if job == brawler::BRAWLER && base(target.id) == brawler::RHYTHMIC_BLOWS {
+            let now = (self.clock)();
+            let server_stacks = self.stacks(&session.play, brawler::RHYTHMIC_ASPD_BUFF);
+            let current_total = self.library.player_number("attackSpeed")
+                + self.library.player_number("attackSpeedBonus");
+            session
+                .play
+                .brawler
+                .on_rhythmic_blows_cast(target.id, now, server_stacks, current_total);
+        }
         self.note(|| {
             format!(
                 "played skill:{} speed:{} attackSpeed:{} attackSpeedBonus:{} wait:{wait} pressed:{} before:{} buff:{}",
@@ -694,7 +1026,23 @@ impl Ngsp {
         if effects.crowd_controlled(rule) {
             return None;
         }
-        let mut motion = effects.motion(name, job, base(skill), self.attack_speed(&session.play, job), rule)?;
+        let aspd = if job == brawler::BRAWLER {
+            let now = (self.clock)();
+            let extra = session
+                .play
+                .speed
+                .filter(|(from, _)| *from <= now)
+                .map_or(0.0, |speed| speed.1);
+            session.play.brawler.predicted_aspd(
+                now,
+                self.library.player_number("attackSpeed"),
+                self.library.player_number("attackSpeedBonus"),
+                extra,
+            )
+        } else {
+            self.attack_speed(&session.play, job)
+        };
+        let mut motion = effects.motion(name, job, base(skill), aspd, rule)?;
         // A Mystic's polished skill grows with an aura.
         if job == MYSTIC && matches!(base(skill), 25 | 27 | 33 | 34 | 37) && buffs.contains(&702000) {
             if let Some(id) = session.polishing_levels.get(&805) {
@@ -743,6 +1091,9 @@ impl Ngsp {
 
     /// The server made the skill usable again.
     pub(super) fn cooldown_reset(self: &Arc<Self>, session: &mut Session, skill: u32) {
+        if base(skill) == brawler::FLYING_KICK {
+            session.play.brawler.pending_cooldown = None;
+        }
         if self.rule(session, plain(skill)).is_some_and(|rule| truthy(&rule["actionEndLock"]) || truthy(&rule["virtualActionEndLock"])) {
             self.free(&mut session.play, base(skill), 0.0);
         }
@@ -753,6 +1104,7 @@ impl Ngsp {
         self.cancel(&mut play.stage_timer);
         self.cancel(&mut play.answer_timer);
         self.cancel(&mut play.retry_timer);
+        play.planned = None;
     }
 
     fn walk(play: &mut Play, distance: f64, facing: Option<f64>) {
@@ -775,6 +1127,66 @@ impl Ngsp {
         at.exact = false;
         let at = *at;
 
+        let job = session.book.as_ref().map_or(0, |book| book.job);
+        let is_fk = brawler::is_flying_kick(job, cast.skill.id) && part == 0;
+        let now = (self.clock)();
+        let started_at = if part == 0 {
+            now
+        } else {
+            session.play.current.map_or(now, |cur| cur.started_at)
+        };
+        let id = session.next_id | FIRST_LOCAL_ID;
+        session.play.current = Some(Action {
+            skill: cast.skill,
+            id,
+            stage: part,
+            local: true,
+            air: false,
+            started_at,
+            speed: cast.motion.real,
+        });
+        if is_fk {
+            let template = self.library.template_id();
+            let movement = brawler::stage_movement(template, cast.skill.id, at.loc, at.w, cast.slow);
+            out.push((STAGE.0, STAGE.1, json!({
+                "gameId": self.library.game_id(), "templateId": template, "skill": cast.skill.id, "id": id,
+                "loc": at.loc, "w": at.w, "stage": part, "speed": cast.motion.speed, "projectileSpeed": cast.motion.animation_speed,
+                "effectScale": cast.motion.effect_scale, "moving": false, "dest": movement.dest, "target": 0, "animSeq": movement.anim_seq
+            })));
+            let end_time_ms =
+                brawler::divide_animation_time(brawler::base_length(cast.skill.id), cast.motion.real);
+            let natural_end_at = started_at.saturating_add(end_time_ms);
+            session.play.brawler.active = Some(brawler::ActiveFlyingKick {
+                skill_id: cast.skill.id,
+                local_id: id,
+                template,
+                started_at,
+                natural_end_at,
+                speed: cast.motion.real,
+                start_loc: at.loc,
+                end_loc: movement.end_loc,
+                max_distance: movement.max_distance,
+                w: at.w,
+                client_loc: None,
+            });
+            let answered = session.play.confirmed
+                && session.play.server.is_some_and(|(skill, stage)| skill / 100 == cast.skill.id / 100 && stage >= part as u64);
+            let wait = self.timeout() as f64;
+            let total_ms = end_time_ms.saturating_add(brawler::NATURAL_END_GUARD_MS);
+            if !answered && (total_ms as f64) > wait {
+                self.expect_answer(session, wait);
+            }
+            self.arm_planned_stage(
+                session,
+                PlannedStage {
+                    action_id: id,
+                    at: started_at.saturating_add(total_ms),
+                    next: PlannedNext::End { distance: 0.0, facing: None },
+                },
+                total_ms as f64,
+            );
+            return;
+        }
         let mut animation = of_part(&cast.motion.animation);
         if !animation.is_array() && !cast.moving {
             animation = of_part(&rule["inPlace"]["animSeq"]);
@@ -792,8 +1204,6 @@ impl Ngsp {
                 }
             }
         }
-        let id = session.next_id | FIRST_LOCAL_ID;
-        session.play.current = Some(Action { skill: cast.skill, id, stage: part, local: true, air: false });
         out.push((STAGE.0, STAGE.1, json!({
             "gameId": self.library.game_id(), "templateId": self.library.template_id(), "skill": cast.skill.id, "id": id,
             "loc": at.loc, "w": at.w, "stage": part, "speed": cast.motion.speed, "projectileSpeed": cast.motion.animation_speed,
@@ -827,22 +1237,26 @@ impl Ngsp {
                 cast.distance = distance;
             }
         }
+        let due_at = now.saturating_add(lasts.max(0.0) as u64);
         let next = if (many && part + 1 < parts(&rule)) || is_held(&rule) {
             cast.stage += 1;
-            self.later(lasts, move |actor, session, out| {
-                session.play.stage_timer = None;
-                actor.play_part(session, out, cast.clone());
-            })
+            PlannedNext::NextPart(cast)
         } else {
             let distance = cast.distance * cast.motion.distance;
-            let turn = number(&rule["customW"]);
-            self.later(lasts, move |actor, session, out| {
-                let facing = turn.zip(session.play.position).map(|(turn, at)| at.w + turn);
-                session.play.stage_timer = None;
-                actor.end(session, out, 0, distance, facing);
-            })
+            let facing = number(&rule["customW"])
+                .zip(session.play.position)
+                .map(|(turn, at)| at.w + turn);
+            PlannedNext::End { distance, facing }
         };
-        session.play.stage_timer = next;
+        self.arm_planned_stage(
+            session,
+            PlannedStage {
+                action_id: id,
+                at: due_at,
+                next,
+            },
+            lasts,
+        );
     }
 
     fn expect_answer(self: &Arc<Self>, session: &mut Session, wait: f64) {
@@ -865,7 +1279,27 @@ impl Ngsp {
     pub(super) fn end(self: &Arc<Self>, session: &mut Session, out: &mut Out, reason: i32, distance: f64, facing: Option<f64>) {
         self.stop_timers(&mut session.play);
         let Some(now) = session.play.current.take() else { return };
-        Self::walk(&mut session.play, distance, facing);
+        let ended_fk = session
+            .play
+            .brawler
+            .active
+            .filter(|fk| now.local && fk.local_id == now.id);
+        if let Some(fk) = ended_fk {
+            session.play.brawler.active = None;
+            session.play.brawler.suspended = None;
+            let (loc, w) = if reason == 0 {
+                fk.natural_end_position()
+            } else if reason == 2 {
+                fk.rejection_position()
+            } else if let Some(exact) = session.play.position.filter(|p| p.exact) {
+                (exact.loc, exact.w)
+            } else {
+                fk.position_at((self.clock)())
+            };
+            session.play.position = Some(Position { loc, w, exact: true });
+        } else {
+            Self::walk(&mut session.play, distance, facing);
+        }
         let play = &mut session.play;
         if play.chained_active {
             (play.chained_active, play.chained_pending) = (false, false);
@@ -875,6 +1309,17 @@ impl Ngsp {
                 "gameId": self.library.game_id(), "templateId": self.library.template_id(), "skill": now.skill,
                 "loc": at.loc, "w": at.w, "type": reason, "id": now.id
             })));
+        }
+        if reason == 0 && play.brawler.queued.is_some() {
+            let should_replay = ended_fk.is_some()
+                || play
+                    .brawler
+                    .queued
+                    .as_ref()
+                    .is_some_and(|q| q.is_flying_kick);
+            if should_replay {
+                self.schedule_brawler_queue(play, 0);
+            }
         }
         if !now.local {
             play.ended = Some(now.id);
@@ -896,6 +1341,7 @@ impl Ngsp {
 
     /// Ends a skill that is played here, and forgets the rest.
     pub(super) fn stop(self: &Arc<Self>, session: &mut Session, out: &mut Out, reason: i32) {
+        self.clear_brawler_queue(&mut session.play);
         if session.play.current.is_some_and(|now| now.local) {
             self.end(session, out, reason, 0.0, None);
         }
@@ -932,6 +1378,11 @@ impl Ngsp {
                     play.confirmed = true;
                     play.action = id;
                     self.cancel(&mut play.retry_timer);
+                    if let Some(fk) = play.brawler.active.filter(|fk| fk.local_id == now.id) {
+                        play.brawler
+                            .observe_confirmation((self.clock)(), fk.started_at, self.brawler_rtt());
+                        play.brawler.suspended = None;
+                    }
                 } else {
                     self.note(|| format!("late answer skill:{}", skill.id));
                 }
@@ -951,7 +1402,27 @@ impl Ngsp {
             }
             self.end(session, out, 6, 0.0, None);
         }
-        session.play.current = Some(Action { skill, id, stage: stage as usize, local: false, air: false });
+        let clock_now = (self.clock)();
+        let started_at = if stage == 0 {
+            clock_now
+        } else {
+            session.play.current.map_or(clock_now, |cur| cur.started_at)
+        };
+        let speed = packet
+            .get("speed")
+            .map(toolbox_plugin::game_model::value)
+            .and_then(|v| number(&v))
+            .filter(|speed| *speed > 0.0)
+            .unwrap_or(1.0);
+        session.play.current = Some(Action {
+            skill,
+            id,
+            stage: stage as usize,
+            local: false,
+            air: false,
+            started_at,
+            speed,
+        });
         self.at(session, packet, false);
         P::Pass
     }
@@ -966,15 +1437,42 @@ impl Ngsp {
         if play.hidden.remove(&id) {
             let reason = packet.get("type").map(toolbox_plugin::game_model::value).and_then(|reason| reason.as_i64()).unwrap_or(0);
             let same = play.confirmed && play.action == id && play.current.is_some_and(|now| now.local && Some(now.skill.id) == skill(packet).map(|skill| skill.id));
-            if same && SERVER_ENDS.contains(&reason) {
+            let fk_active = play.confirmed
+                && play.action == id
+                && play.brawler.active.is_some_and(|fk| {
+                    play.current
+                        .is_some_and(|now| now.local && now.id == fk.local_id)
+                })
+                && skill(packet).is_some_and(|s| base(s.id) == brawler::FLYING_KICK);
+            if (same && SERVER_ENDS.contains(&reason))
+                || (fk_active && (reason == 0 || SERVER_ENDS.contains(&reason)))
+            {
+                if reason != 0 {
+                    self.clear_brawler_queue(play);
+                }
                 self.note(|| "the server ended it".into());
-                self.at(session, packet, false);
+                self.at(session, packet, fk_active);
+                if fk_active {
+                    if let Some(pos) = session.play.position {
+                        if let Some(fk) = session.play.brawler.active.as_mut() {
+                            fk.client_loc = Some((pos.loc, pos.w));
+                        }
+                    }
+                }
                 self.end(session, out, reason as i32, 0.0, None);
             }
             return P::Silenced;
         }
         if play.current.is_some_and(|now| !now.local) {
             play.current = None;
+            if play
+                .brawler
+                .queued
+                .as_ref()
+                .is_some_and(|q| q.is_flying_kick)
+            {
+                self.schedule_brawler_queue(play, 0);
+            }
         }
         P::Pass
     }
@@ -991,7 +1489,32 @@ impl Ngsp {
             if play.rejected >= play.sent.max(1) && play.sent >= play.max_sent.max(1) {
                 self.note(|| format!("REJECTED skill:{}", skill.id));
                 play.casts.remove(&base(skill.id));
-                self.end(session, out, NO_ANSWER, 0.0, None);
+                let is_fk_reject = play.brawler.active.is_some_and(|fk| {
+                    play.current
+                        .is_some_and(|now| now.local && now.id == fk.local_id)
+                });
+                if is_fk_reject {
+                    play.brawler.pending_cooldown = None;
+                    let suspended = play.brawler.suspended.take();
+                    self.clear_brawler_queue(play);
+                    self.end(session, out, 2, 0.0, None);
+                    if let Some(prior) = suspended {
+                        let now = (self.clock)();
+                        if let Some(planned) = prior.planned.filter(|p| p.at > now) {
+                            let delay = (planned.at - now) as f64;
+                            session.play.current = Some(prior.action);
+                            session.play.position = prior.position;
+                            session.play.action = prior.action_id;
+                            session.play.confirmed = prior.confirmed;
+                            self.arm_planned_stage(session, planned, delay);
+                        }
+                    }
+                } else {
+                    if base(skill.id) == brawler::RHYTHMIC_BLOWS {
+                        play.brawler.on_rhythmic_blows_rejected();
+                    }
+                    self.end(session, out, NO_ANSWER, 0.0, None);
+                }
             }
         }
         P::Silenced
@@ -1000,6 +1523,7 @@ impl Ngsp {
     /// The character was hit: knocked down, pushed or stunned.
     pub(super) fn hit(self: &Arc<Self>, session: &mut Session, out: &mut Out, reaction: &Packet) {
         let Some(skill) = skill(reaction) else { return };
+        self.clear_brawler_queue(&mut session.play);
         if session.play.current.is_some_and(|now| now.local) {
             self.end(session, out, 9, 0.0, None);
         }
@@ -1009,6 +1533,8 @@ impl Ngsp {
             stage: 0,
             local: false,
             air: reaction.get("air") == Some(&F::Bool(true)),
+            started_at: (self.clock)(),
+            speed: 1.0,
         });
         self.at(session, reaction, false);
         self.free_all(&mut session.play);
@@ -1040,6 +1566,13 @@ impl Ngsp {
     pub(super) fn moved(self: &Arc<Self>, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
         let kind = packet.get("type").map(toolbox_plugin::game_model::value).and_then(|kind| kind.as_i64());
         if let Some(now) = session.play.current.filter(|now| now.local) {
+            if session.play.brawler.active.is_some_and(|fk| fk.local_id == now.id) {
+                if kind == Some(2) {
+                    self.clear_brawler_queue(&mut session.play);
+                    self.end(session, out, 33, 0.0, None);
+                }
+                return P::Pass;
+            }
             let rule = self.rule(session, now.skill);
             if rule.as_deref().is_some_and(|rule| stage_movable(rule, now.stage)) {
                 self.at(session, packet, true);
@@ -1063,10 +1596,16 @@ impl Ngsp {
             return P::Silenced;
         }
         self.at(session, packet, true);
+        if let (Some(pos), Some(fk)) = (session.play.position, session.play.brawler.active.as_mut()) {
+            if fk.local_id == now.id {
+                fk.client_loc = Some((pos.loc, pos.w));
+            }
+        }
         P::Pass
     }
 
     pub(super) fn canceled(self: &Arc<Self>, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
+        self.clear_brawler_queue(&mut session.play);
         if session.play.current.is_some_and(|now| now.local) {
             if let Some(reason @ (29 | 30)) = packet.get("type").map(toolbox_plugin::game_model::value).and_then(|reason| reason.as_i64()) {
                 self.end(session, out, reason as i32, 0.0, None);

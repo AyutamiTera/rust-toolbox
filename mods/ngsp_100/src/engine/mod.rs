@@ -1,4 +1,5 @@
 //! NGSP's patch-100 prediction for the local player's skills.
+mod brawler;
 mod data;
 mod diagnostics;
 mod items;
@@ -593,7 +594,19 @@ impl Ngsp {
         }
         let ngsp = self.clone();
         runtime.hook_event(owner, dispatch, "S_PLAYER_STAT_UPDATE", options(0.0, true), move |_, _| {
-            ngsp.session.lock().unwrap().play.attack_speed_known();
+            let base = ngsp.library.player_number("attackSpeed");
+            let bonus = ngsp.library.player_number("attackSpeedBonus");
+            let rb_stacks = ngsp
+                .model
+                .me
+                .abnormality(brawler::RHYTHMIC_ASPD_BUFF)
+                .map_or(0, |(buff, _)| u64::from(buff.stacks));
+            let now = (ngsp.clock)();
+            ngsp.session
+                .lock()
+                .unwrap()
+                .play
+                .attack_speed_known(now, base, bonus, rb_stacks);
             None
         })?;
         let ngsp = self.clone();
@@ -787,6 +800,38 @@ impl Ngsp {
         Ok(())
     }
 
+    fn cooldown_sooner(
+        &self,
+        session: &mut Session,
+        skill_id: u32,
+        is_start: bool,
+        now: u64,
+    ) -> u32 {
+        if !self.active_in(session.zone_ok) {
+            return 0;
+        }
+        let is_fk = session
+            .book
+            .as_ref()
+            .is_some_and(|book| brawler::is_flying_kick(book.job, skill_id));
+        if is_start && is_fk {
+            let ping_avg = self.ping.avg();
+            let fallback = if ping_avg.is_finite() && ping_avg >= 0.0 {
+                ping_avg
+            } else {
+                self.latency()
+            };
+            if let Some(sooner) = session.play.brawler.cooldown_sooner(now, fallback) {
+                return sooner;
+            }
+        }
+        if self.flag("advancedCooldowns") {
+            self.latency() as u32
+        } else {
+            0
+        }
+    }
+
     fn install_cooldowns(
         self: &Arc<Self>,
         runtime: &mut Runtime,
@@ -808,14 +853,15 @@ impl Ngsp {
                                 .or_else(|| hdr.i32("cooldown").map(|v| v.max(0) as u32))
                             {
                                 let now = (ngsp.clock)();
-                                let sooner = if ngsp.active() && ngsp.flag("advancedCooldowns") {
-                                    ngsp.latency() as u32
-                                } else {
-                                    0
-                                };
-                                let visible = duration.saturating_sub(sooner);
-                                {
+                                let visible = {
                                     let mut session = ngsp.session.lock().unwrap();
+                                    let sooner = ngsp.cooldown_sooner(
+                                        &mut session,
+                                        input.id,
+                                        name == "S_START_COOLTIME_SKILL",
+                                        now,
+                                    );
+                                    let visible = duration.saturating_sub(sooner);
                                     session.cooldowns.retain(|_, until| *until > now);
                                     if duration > 0 {
                                         session
@@ -824,7 +870,8 @@ impl Ngsp {
                                     } else {
                                         session.cooldowns.remove(&input.id);
                                     }
-                                }
+                                    visible
+                                };
                                 if visible == duration {
                                     return CowHookOutcome::Pass;
                                 }
@@ -857,9 +904,14 @@ impl Ngsp {
                         _ => return CowHookOutcome::Pass,
                     };
                     let now = (ngsp.clock)();
-                    let sooner = if ngsp.active() && ngsp.flag("advancedCooldowns") { ngsp.latency() as u32 } else { 0 };
-                    let visible = duration.saturating_sub(sooner);
                     let mut session = ngsp.session.lock().unwrap();
+                    let sooner = ngsp.cooldown_sooner(
+                        &mut session,
+                        input.id,
+                        name == "S_START_COOLTIME_SKILL",
+                        now,
+                    );
+                    let visible = duration.saturating_sub(sooner);
                     session.cooldowns.retain(|_, until| *until > now);
                     if duration > 0 {
                         session

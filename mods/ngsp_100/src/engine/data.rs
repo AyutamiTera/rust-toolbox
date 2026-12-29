@@ -97,6 +97,18 @@ impl SkillBook {
     pub fn movement(&self, skill: u32, part: usize) -> Option<Vec<Value>> {
         serde_json::from_str(self.movements.get(&skill)?.get(&part)?.get()).ok()
     }
+
+    pub fn lock_time(&self, skill: u32) -> f64 {
+        self.skills
+            .get(&skill)
+            .and_then(|meta| meta["lockTime"].as_f64())
+            .filter(|time| time.is_finite() && *time > 0.0)
+            .unwrap_or(0.0)
+    }
+
+    pub fn real_type(&self, skill: u32) -> Option<&str> {
+        self.skills.get(&skill)?.get("realType")?.as_str()
+    }
 }
 
 /// Whether NGSP plays the skill. The others need a movement, target or charge from the server.
@@ -220,6 +232,29 @@ impl Rules {
             (MYSTIC, 23, 30) => {
                 merged.insert("talents".into(), json!([882330]));
             }
+            // Brawler Flying Kick matches Skill Emulator: cancel-window queue + adaptive buffer instead of blind retries.
+            (BRAWLER, 22, _) => {
+                merged.insert("noRetry".into(), json!(true));
+            }
+            // Server patch 100 / Asura: Piledriver Rank XI chained (`81130`) ignores attack speed.
+            (BRAWLER, 8, 30) if skill == 81130 => {
+                merged.insert("fixedSpeed".into(), json!(1));
+            }
+            // Legacy boolean `fixedSpeed: true` on Punch 11130 / Haymaker 60730 does not match server replies.
+            (BRAWLER, 1, 30) if skill == 11130 => {
+                merged.remove("fixedSpeed");
+            }
+            (BRAWLER, 6, 30) if skill == 60730 => {
+                merged.remove("fixedSpeed");
+            }
+            // Punch 2nd hit (`1-1`, `1-32`) is 1376.83 - 100 ms in DataCenter (not `1["*"]`'s 1575 ms).
+            (BRAWLER, 1, 1 | 32) => {
+                merged.insert("length".into(), json!(1276.83));
+            }
+            // Counterpunch (`10-0`, `10-30`) is 1905.83 - 100 ms in DataCenter (not 1856 ms).
+            (BRAWLER, 10, 0 | 30) => {
+                merged.insert("length".into(), json!(1805.83));
+            }
             _ => {}
         }
         (!toolbox_plugin::settings::truthy(merged.get("disabled").unwrap_or(&Value::Null)))
@@ -231,6 +266,7 @@ const ARCHER: u32 = 5;
 const PRIEST: u32 = 6;
 const MYSTIC: u32 = 7;
 const GUNNER: u32 = 9;
+const BRAWLER: u32 = 10;
 /// The archer's talent that charges Radiant Arrow faster.
 const COMBO_DRIVE: u32 = 860310;
 
