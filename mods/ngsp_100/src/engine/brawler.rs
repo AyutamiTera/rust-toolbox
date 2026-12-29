@@ -4,8 +4,12 @@
 use super::*;
 
 pub(super) const BRAWLER: u32 = 10;
+pub(super) const BULL_RUSH: u32 = 5;
 pub(super) const FLYING_KICK: u32 = 22;
 pub(super) const RHYTHMIC_BLOWS: u32 = 26;
+pub(super) const QUICK_DASH: u32 = 40;
+pub(super) const QUICK_DASH_CHAIN_BUFF: u32 = 10153150;
+pub(super) const QUICK_DASH_CHAIN_DURATION_MS: u64 = 6000;
 pub(super) const APEX_DISABLE_ABNORMAL: u32 = 425100;
 pub(super) const APEX_CATEGORY: u32 = 9710;
 pub(super) const RHYTHMIC_ASPD_BUFF: u32 = 10153211;
@@ -75,6 +79,24 @@ const OTHER_KICKER: [f32; 7] = [
 
 pub(super) fn is_flying_kick(job: u32, skill_id: u32) -> bool {
     job == BRAWLER && skill_id / 10000 == FLYING_KICK
+}
+
+pub(super) fn is_bull_rush(job: u32, skill_id: u32) -> bool {
+    job == BRAWLER && skill_id / 10000 == BULL_RUSH
+}
+
+pub(super) fn is_quick_dash(job: u32, skill_id: u32) -> bool {
+    job == BRAWLER && skill_id / 10000 == QUICK_DASH
+}
+
+/// Server-matched stage-0 `animSeq` for Bull Rush (`bulldozerSpeed = 340`, duration `2950 ms`).
+pub(super) fn bull_rush_stage0_anim_seq() -> Vec<Value> {
+    vec![json!({
+        "duration": 2950.0,
+        "xyRate": 1.0,
+        "zRate": 1.0,
+        "distance": 339.997
+    })]
 }
 
 /// SE's 32-bit `divideAnimationTime(time, speed)` = `Math.trunc(Math.fround(f32(time) / f32(speed)))`.

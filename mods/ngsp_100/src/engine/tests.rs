@@ -1323,7 +1323,7 @@ fn brawler_flying_kick_queues_cancel_windows_interpolates_midflight_and_guards_n
     let F::Vec3(next_loc) = next["loc"] else { panic!() };
     assert!((next_loc.x - end_loc.x).abs() < 0.05, "{next_loc:?} vs {end_loc:?}");
 
-    // 3. Natural end guard (32 ms) + server-driven follow-up (Quick Dash 400100).
+    // 3. Natural end guard (32 ms) + Quick Dash (400100) follow-up.
     let Some(mut guard_box) = brawler_sandbox(10111, 100, 25) else { return; };
     assert!(guard_box.press(60101));
     guard_box.shown();
@@ -1336,8 +1336,8 @@ fn brawler_flying_kick_queues_cancel_windows_interpolates_midflight_and_guards_n
     assert!(guard_box.wait(985).is_empty());
     assert!(!guard_box.press(400100), "Quick Dash queued during Flying Kick's 32 ms natural end guard");
     assert!(guard_box.wait(23).is_empty());
-    // At t=1009 ms, Flying Kick ends naturally (type 0) and deferred Quick Dash replays to server.
-    assert_eq!(guard_box.wait(1), ["end 220130 type 0", "C_START_SKILL 400100"]);
+    // At t=1009 ms, Flying Kick ends naturally (type 0) and deferred Quick Dash plays locally & forwards.
+    assert_eq!(guard_box.wait(1), ["end 220130 type 0", "play 400100 part 0", "C_START_SKILL 400100"]);
 
     // 4. MovingSkill (Provoke 130101) is canceled immediately by unchained 220100 (no queue, no connect chain).
     let Some(mut mv_box) = brawler_sandbox(10111, 100, 25) else { return; };
@@ -1459,12 +1459,14 @@ fn brawler_all_skills_speed_matrix_matches_server_replies() {
         for id in [240101, 240102, 240130, 240131] {
             check_motion(template, id, &[10153540], aspd * 1.2, aspd * 1.2, aspd * 1.2);
         }
-        // Server ignoreAttackSpeed: true skills -> (1.0, 1.0, 1.0), including Piledriver Rank XI chained (81130).
+        // Server ignoreAttackSpeed: true skills -> (1.0, 1.0, 1.0), including Piledriver Rank XI chained (81130)
+        // and Quick Dash (400100, 400130).
         for id in [
             20110, 21210, 20111, 21211,
             50100, 50900,
             81130,
             90101, 91201, 90102, 91202, 90130, 91230, 90131, 91231,
+            400100, 400130,
         ] {
             check_motion(template, id, &[], 1.0, 1.0, 1.0);
         }
@@ -1665,4 +1667,209 @@ fn brawler_flying_kick_handles_disabled_apex_cooldown_rollback_and_early_server_
     assert_eq!(end["type"], F::Int32(0));
     let F::Vec3(loc) = end["loc"] else { panic!() };
     assert!((loc.x - 851.98).abs() < 0.05, "{loc:?}");
+}
+
+#[test]
+fn brawler_punch_counter_chains_locally_from_punch_and_ignores_counter_release() {
+    let Some(mut sandbox) = brawler_sandbox(10111, 95, 54) else { return; };
+    let confirm = |sandbox: &mut Sandbox, id: u32, skill_id: u32, speed: f32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":speed, "projectileSpeed":speed, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+
+    // 1. Pressing 21212 from idle (no Punch active) must still be left to the server with zero fake packets.
+    assert!(sandbox.press(21212));
+    assert!(sandbox.shown().is_empty());
+
+    // 2. Punch (11200) -> Punch Counter (21212) chains locally to 21201 at 1.49x with 0 ms delay.
+    assert!(sandbox.press(11200));
+    assert_eq!(sandbox.shown(), ["play 11200 part 0"]);
+    confirm(&mut sandbox, 100, 11200, 1.49);
+    assert!(sandbox.wait(200).is_empty());
+
+    assert!(sandbox.press(21212));
+    let packets = std::mem::take(&mut sandbox.dispatch.emitted_packets);
+    let end_op = sandbox.dispatch.opcode_for_name(END.0).unwrap();
+    let stage_op = sandbox.dispatch.opcode_for_name(STAGE.0).unwrap();
+    let end_pkt = packets.iter().find(|p| p.opcode == end_op).unwrap();
+    let end = sandbox.dispatch.parse_packet(END.0, Some(END.1), &end_pkt.data).unwrap();
+    assert_eq!(skill(&end).unwrap().id, 11200);
+    assert_eq!(end["type"], F::Int32(4));
+    let pc_pkt = packets.iter().find(|p| p.opcode == stage_op).unwrap();
+    let pc = sandbox.dispatch.parse_packet(STAGE.0, Some(STAGE.1), &pc_pkt.data).unwrap();
+    assert_eq!(skill(&pc).unwrap().id, 21201);
+    let F::Float(pc_speed) = pc["speed"] else { panic!() };
+    assert!((pc_speed - 1.49).abs() < 0.005, "expected 1.49x Punch Counter, got {pc_speed}");
+
+    // Releasing Counter hold (`C_PRESS_SKILL 21210 press:0`) before server confirms 21201 must NOT disturb 21201.
+    let release = json!({
+        "skill":{"type":1,"id":21210}, "press":false,
+        "loc":{"x":500,"y":600,"z":700}, "w":0
+    });
+    assert!(sandbox.packet("C_PRESS_SKILL", 4, release, false).1.is_some());
+    assert!(sandbox.shown().is_empty());
+
+    // Server reply for 21201 matches and is silenced.
+    confirm(&mut sandbox, 101, 21201, 1.49);
+
+    // Follow-up Punch (11200) chains immediately into 11230, and 21212 chains from 11230 -> 21201 too.
+    assert!(sandbox.press(11200));
+    assert_eq!(sandbox.shown(), ["end 21201 type 4", "play 11230 part 0"]);
+    confirm(&mut sandbox, 102, 11230, 1.49);
+    assert!(sandbox.press(21212));
+    assert_eq!(sandbox.shown(), ["end 11230 type 4", "play 21201 part 0"]);
+    confirm(&mut sandbox, 103, 21201, 1.49);
+
+    // 3. Punch 2nd hit (11201) -> 21212 chains to 21202.
+    assert!(sandbox.wait(810).contains(&"end 21201 type 0".to_owned()));
+    assert!(sandbox.press(11200));
+    sandbox.shown();
+    confirm(&mut sandbox, 104, 11200, 1.49);
+    assert!(sandbox.press(11200));
+    assert_eq!(sandbox.shown(), ["end 11200 type 4", "play 11201 part 0"]);
+    confirm(&mut sandbox, 105, 11201, 1.49);
+    assert!(sandbox.press(21212));
+    assert_eq!(sandbox.shown(), ["end 11201 type 4", "play 21202 part 0"]);
+}
+
+#[test]
+fn brawler_quick_dash_emulates_double_dash_with_dest_exact_loc_and_rollback() {
+    let Some(mut sandbox) = brawler_sandbox(10111, 95, 54) else { return; };
+    let confirm = |sandbox: &mut Sandbox, id: u32, skill_id: u32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":644,"y":600,"z":700}, "w":0,
+            "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+
+    // 1. 1st Quick Dash (400100) plays locally at 1.0x with `dest` = start + 144 units and no retries.
+    assert!(sandbox.press(400100));
+    let stage1 = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&stage1).unwrap().id, 400100);
+    assert_eq!(stage1["speed"], F::Float(1.0));
+    let F::Vec3(dest1) = stage1["dest"] else { panic!() };
+    assert!((dest1.x - 644.0).abs() < 0.05 && (dest1.y - 600.0).abs() < 0.05, "{dest1:?}");
+    assert!(sandbox.wait(60).is_empty(), "Quick Dash 400100 must keep noRetry: true");
+    confirm(&mut sandbox, 120, 400100);
+
+    // Client wall-clipped position via C_NOTIFY_LOCATION_IN_ACTION is preserved at natural end (589 ms).
+    let clip = json!({
+        "skill":{"type":1,"id":400100}, "stage":0,
+        "loc":{"x":580,"y":600,"z":700}, "w":0
+    });
+    assert!(sandbox.packet("C_NOTIFY_LOCATION_IN_ACTION", 4, clip, false).1.is_some());
+    assert!(sandbox.wait(528).is_empty());
+    let now = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+    sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+    let end1 = sandbox.received(END.0, END.1);
+    assert_eq!(skill(&end1).unwrap().id, 400100);
+    let F::Vec3(end1_loc) = end1["loc"] else { panic!() };
+    assert!((end1_loc.x - 580.0).abs() < 0.05, "expected exact wall-clipped loc, got {end1_loc:?}");
+
+    // 2. 2nd Quick Dash chains locally via predicted 10153150 (6000 ms) to 400130 with `dest` +144.
+    assert!(sandbox.press(400100));
+    let stage2 = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&stage2).unwrap().id, 400130);
+    let F::Vec3(dest2) = stage2["dest"] else { panic!() };
+    assert!((dest2.x - 644.0).abs() < 0.05, "{dest2:?}");
+
+    // If server rejects 400130, 10153150 is restored and base-40 lock is cleared immediately so retry works.
+    assert!(sandbox
+        .packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":400100}}), false)
+        .1
+        .is_none());
+    assert_eq!(sandbox.shown(), ["end 400130 type 99"]);
+    assert!(sandbox.press(400100));
+    let retry2 = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&retry2).unwrap().id, 400130, "400130 should remain chainable after rejection");
+    confirm(&mut sandbox, 121, 400130);
+
+    // 3. Rejection of 1st Quick Dash rolls back predicted 10153150 so the next cast is still 400100.
+    let Some(mut rej_box) = brawler_sandbox(10111, 95, 54) else { return; };
+    assert!(rej_box.press(400100));
+    assert_eq!(rej_box.shown(), ["play 400100 part 0"]);
+    assert!(rej_box
+        .packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":400100}}), false)
+        .1
+        .is_none());
+    assert_eq!(rej_box.shown(), ["end 400100 type 99"]);
+    assert!(rej_box.press(400100));
+    assert_eq!(rej_box.shown(), ["play 400100 part 0"]);
+
+    // 4. Other classes' `forceClip` evades (e.g. Warrior Evasive Roll 20100) remain unplayed.
+    let rules = Rules::load().unwrap();
+    let warrior = rules.for_template(10101).unwrap().unwrap();
+    let roll = rules.skill(&warrior, 20100).unwrap();
+    assert!(!data::played(&roll), "non-Brawler forceClip evades must stay unplayed");
+}
+
+#[test]
+fn brawler_bull_rush_emits_anim_seq_keeps_retries_on_tap_and_survives_fk_queue_release() {
+    let Some(mut sandbox) = brawler_sandbox(10111, 95, 54) else { return; };
+    let press_bull = |sandbox: &mut Sandbox, press: bool| {
+        let data = json!({
+            "skill":{"type":1,"id":50800}, "press":press,
+            "loc":{"x":500,"y":600,"z":700}, "w":0
+        });
+        sandbox.packet("C_PRESS_SKILL", 4, data, false).1.is_some()
+    };
+
+    // 1. Bull Rush stage 0 emits server-matched animSeq (339.997 / 2950 ms) and keeps retries alive after quick tap release!
+    assert!(press_bull(&mut sandbox, true));
+    let stage = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&stage).unwrap().id, 50800);
+    assert_eq!(stage["speed"], F::Float(1.0));
+    let F::Array(seq) = &stage["animSeq"] else { panic!() };
+    assert_eq!(seq.len(), 1);
+    let F::Object(step) = &seq[0] else { panic!() };
+    assert_eq!(step["duration"], F::Int32(2950));
+    let F::Float(dist) = step["distance"] else { panic!() };
+    assert!((dist - 339.997).abs() < 0.01, "expected 339.997 bulldozer speed, got {dist}");
+
+    // Tap release at t=10 ms before server confirm must NOT cancel Bull Rush retries!
+    assert!(sandbox.wait(10).is_empty());
+    assert!(press_bull(&mut sandbox, false));
+    assert!(sandbox.shown().is_empty());
+    assert_eq!(sandbox.wait(15), ["C_PRESS_SKILL 50800"]);
+    assert_eq!(sandbox.wait(25), ["C_PRESS_SKILL 50800"]);
+
+    // Server confirms on retry -> matched cleanly.
+    let srv = json!({
+        "skill":50800, "gameId":111, "templateId":10111, "id":130, "stage":0,
+        "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+        "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+
+    // 2. Tapping Bull Rush (`press:1` then `press:0`) during Flying Kick's lock window must NOT swallow the queued cast.
+    let Some(mut fk_box) = brawler_sandbox(10111, 100, 25) else { return; };
+    assert!(fk_box.press(60101));
+    fk_box.shown();
+    let confirm_fk = |sandbox: &mut Sandbox, id: u32, skill_id: u32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":1.25, "projectileSpeed":1.25, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+    confirm_fk(&mut fk_box, 131, 60101);
+    fk_box.wait(420);
+    assert!(fk_box.press(220100));
+    assert_eq!(fk_box.shown(), ["end 60101 type 4", "play 220130 part 0"]);
+    confirm_fk(&mut fk_box, 132, 220130);
+    // At t=100 ms into Flying Kick (locked until 240 + 16 = 256 ms), tap Bull Rush (`press:1` then `press:0`).
+    fk_box.wait(100);
+    assert!(!press_bull(&mut fk_box, true), "Bull Rush queued while Flying Kick is locked");
+    fk_box.wait(30);
+    assert!(press_bull(&mut fk_box, false), "Release passes through without clearing queued Bull Rush");
+    assert!(fk_box.wait(125).is_empty());
+    // At t=256 ms, queued Bull Rush fires cleanly!
+    assert_eq!(fk_box.wait(1), ["end 220130 type 6", "play 50800 part 0", "C_PRESS_SKILL 50800"]);
 }

@@ -255,6 +255,14 @@ impl Rules {
             (BRAWLER, 10, 0 | 30) => {
                 merged.insert("length".into(), json!(1805.83));
             }
+            // Quick Dash (`40-0`, `40-30`): emulate locally (server sends `dest` at 144 units and
+            // `10153150` lasts 6000 ms on Asura) instead of leaving evades to server RTT.
+            (BRAWLER, 40, _) => {
+                merged.remove("forceClip");
+                if skill % 100 == 0 {
+                    merged.insert("addAbnormal".into(), json!({"10153150": 6000}));
+                }
+            }
             _ => {}
         }
         (!toolbox_plugin::settings::truthy(merged.get("disabled").unwrap_or(&Value::Null)))

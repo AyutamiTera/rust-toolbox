@@ -238,15 +238,19 @@ impl Ngsp {
         }
     }
 
-    fn rule(&self, session: &mut Session, skill: SkillId) -> Option<Arc<Value>> {
+    fn raw_rule(&self, session: &mut Session, skill: SkillId) -> Option<Arc<Value>> {
         if skill.npc || skill.kind != 1 {
             return None;
         }
         self.ensure_book(session);
         let book = session.book.as_ref()?;
         session.play.rules.entry(skill.id)
-            .or_insert_with(|| self.rules.skill(book, skill.id).filter(data::played).map(Arc::new))
+            .or_insert_with(|| self.rules.skill(book, skill.id).map(Arc::new))
             .clone()
+    }
+
+    fn rule(&self, session: &mut Session, skill: SkillId) -> Option<Arc<Value>> {
+        self.raw_rule(session, skill).filter(|rule| data::played(rule))
     }
 
     fn clear_brawler_queue(&self, play: &mut Play) {
@@ -587,6 +591,7 @@ impl Ngsp {
             if letting_go {
                 let queued_same_press = session.play.brawler.queued.as_ref().is_some_and(|q| {
                     q.name == "C_PRESS_SKILL"
+                        && !brawler::is_bull_rush(job, pressed.id)
                         && q.fields
                             .get("skill")
                             .and_then(|v| v.as_u64().or_else(|| v.get("id").and_then(Value::as_u64)))
@@ -656,8 +661,27 @@ impl Ngsp {
                 }
             }
         }
-        let Some(mut rule) = self.rule(session, pressed) else {
-            return self.leave(pressed, "left to the server");
+        let mut rule = match self.rule(session, pressed) {
+            Some(rule) => rule,
+            None => {
+                // Connect-only stubs without `length` (e.g. Brawler Punch Counter `21212`)
+                // resolve via `chains` to a played target (`21201..21204`).
+                let before = session.play.current.map(|action| action.skill.id);
+                let chained = (!letting_go)
+                    .then(|| self.raw_rule(session, pressed))
+                    .flatten()
+                    .filter(|raw| {
+                        let c = self.chain(&session.play, raw, before);
+                        !c.arrow && c.to.is_some_and(|to| {
+                            let target = if to >= 100 { plain(to) } else { with_sub(pressed, to) };
+                            target != pressed && self.rule(session, target).is_some()
+                        })
+                    });
+                let Some(raw) = chained else {
+                    return self.leave(pressed, "left to the server");
+                };
+                raw
+            }
         };
         let (Some(F::Vec3(loc)), Some(F::Angle(w))) = (packet.get("loc"), packet.get("w")) else {
             return P::Pass;
@@ -668,12 +692,15 @@ impl Ngsp {
         let at = Position { loc: *loc, w: *w, exact: false };
         let instant = job == BERSERKER && base(pressed.id) == 10 && self.has(&session.play, INSTANT_CHARGE);
         if letting_go && !(session.play.chained_active && job == BERSERKER && base(pressed.id) == 15) {
-            if !session.play.confirmed
-                && session
-                    .play
-                    .current
-                    .is_some_and(|now| now.local && base(now.skill.id) == base(pressed.id))
-            {
+            let active_release_sensitive = session
+                .play
+                .current
+                .filter(|now| now.local && base(now.skill.id) == base(pressed.id))
+                .and_then(|now| self.rule(session, now.skill))
+                .is_some_and(|active_rule| {
+                    matches!(active_rule["type"].as_str(), Some("hold" | "holdInfinite" | "charging"))
+                });
+            if !session.play.confirmed && active_release_sensitive {
                 let play = &mut session.play;
                 self.cancel(&mut play.retry_timer);
                 play.max_sent = play.sent.max(1);
@@ -1204,11 +1231,19 @@ impl Ngsp {
                 }
             }
         }
-        out.push((STAGE.0, STAGE.1, json!({
+        if animation.is_empty() && brawler::is_bull_rush(job, cast.skill.id) && part == 0 {
+            animation = brawler::bull_rush_stage0_anim_seq();
+        }
+        let mut stage_packet = json!({
             "gameId": self.library.game_id(), "templateId": self.library.template_id(), "skill": cast.skill.id, "id": id,
             "loc": at.loc, "w": at.w, "stage": part, "speed": cast.motion.speed, "projectileSpeed": cast.motion.animation_speed,
             "effectScale": cast.motion.effect_scale, "moving": false, "target": 0, "animSeq": animation
-        })));
+        });
+        if brawler::is_quick_dash(job, cast.skill.id) && part == 0 && animation.is_empty() {
+            let dest = brawler::move_position(at.loc, (cast.distance * cast.motion.distance) as f32, at.w);
+            stage_packet["dest"] = json!(dest);
+        }
+        out.push((STAGE.0, STAGE.1, stage_packet));
 
         let speed = cast.motion.real;
         if truthy(&rule["enableVB"]) {
@@ -1510,10 +1545,30 @@ impl Ngsp {
                         }
                     }
                 } else {
+                    let rejected_local_skill = play.current.map(|now| now.skill.id);
                     if base(skill.id) == brawler::RHYTHMIC_BLOWS {
                         play.brawler.on_rhythmic_blows_rejected();
                     }
+                    let is_brawler_quick_dash = session
+                        .book
+                        .as_ref()
+                        .is_some_and(|book| brawler::is_quick_dash(book.job, skill.id));
+                    if is_brawler_quick_dash {
+                        if rejected_local_skill.is_some_and(|id| sub(id) == 30) {
+                            play.lost.remove(&brawler::QUICK_DASH_CHAIN_BUFF);
+                            play.gained
+                                .entry(brawler::QUICK_DASH_CHAIN_BUFF)
+                                .and_modify(|(from, until, _)| {
+                                    *until = (*from).saturating_add(brawler::QUICK_DASH_CHAIN_DURATION_MS);
+                                });
+                        } else {
+                            play.gained.remove(&brawler::QUICK_DASH_CHAIN_BUFF);
+                        }
+                    }
                     self.end(session, out, NO_ANSWER, 0.0, None);
+                    if is_brawler_quick_dash {
+                        self.free(&mut session.play, brawler::QUICK_DASH, 0.0);
+                    }
                 }
             }
         }
