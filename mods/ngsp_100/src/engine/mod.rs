@@ -50,6 +50,7 @@ struct Session {
     notice_timers: Vec<u64>,
     npc: npc::Timings,
     next_id: u32,
+    last_heading: Option<f64>,
     play: play::Play,
 }
 
@@ -391,7 +392,7 @@ impl Ngsp {
                     if fake && !skill(packet).is_some_and(replay) {
                         return P::Pass;
                     }
-                    ngsp.handle(dispatch, name, |session, out| ngsp.press(session, out, name, version, packet))
+                    ngsp.handle(dispatch, name, |session, out| ngsp.press(session, out, name, version, packet, fake))
                 },
             )?;
         }
@@ -455,6 +456,7 @@ impl Ngsp {
             ("S_CANNOT_START_SKILL", 4, true),
             ("S_CONNECT_SKILL_ARROW", 3, true),
             ("S_INSTANCE_ARROW", 4, true),
+            ("S_CAN_LOCKON_TARGET", 3, true),
             ("S_INSTANT_MOVE", 3, true),
             ("S_CREATURE_LIFE", 3, true),
             ("S_CREST_MESSAGE", 2, true),
@@ -465,6 +467,7 @@ impl Ngsp {
             ("C_PLAYER_LOCATION", 5, false),
             ("C_NOTIFY_LOCATION_IN_ACTION", 4, false),
             ("C_CANCEL_SKILL", 3, false),
+            ("C_CAN_LOCKON_TARGET", 3, false),
         ] {
             let ngsp = self.clone();
             runtime.hook_lazy_cow(
@@ -542,9 +545,11 @@ impl Ngsp {
                             "S_CANNOT_START_SKILL" => return ngsp.rejected(session, out, packet),
                             "S_CONNECT_SKILL_ARROW" => return ngsp.linked(session, packet),
                             "S_INSTANCE_ARROW" => return ngsp.server_arrow(session, packet),
+                            "S_CAN_LOCKON_TARGET" => return ngsp.server_lockon(session, packet),
                             "C_PLAYER_LOCATION" => return ngsp.moved(session, out, packet),
                             "C_NOTIFY_LOCATION_IN_ACTION" => return ngsp.moved_in_skill(session, packet),
                             "C_CANCEL_SKILL" => return ngsp.canceled(session, out, packet),
+                            "C_CAN_LOCKON_TARGET" => return ngsp.lockon_query(session, out, packet),
                             "S_INSTANT_MOVE" => ngsp.at(session, packet, true),
                             "S_CREATURE_LIFE" => {
                                 if packet.get("alive") == Some(&F::Bool(false)) {

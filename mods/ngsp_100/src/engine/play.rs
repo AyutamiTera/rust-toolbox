@@ -101,6 +101,9 @@ pub(super) struct Play {
     /// Attack speed from a skill, and from when.
     speed: Option<(u64, f64)>,
     rules: HashMap<u32, Option<Arc<Value>>>,
+    lockon_action: Option<u32>,
+    lockon_locked: HashSet<u64>,
+    lockon_replies: HashMap<(u32, u64), (u64, u32)>,
     pub(super) brawler: brawler::State,
 }
 
@@ -322,7 +325,7 @@ impl Ngsp {
         )?;
         self.show(dispatch, |session, out| {
             if matches!(
-                self.press_inner(session, out, queued.name, queued.version, &packet, true),
+                self.press_inner(session, out, queued.name, queued.version, &packet, true, false),
                 P::Pass
             ) {
                 out.push((queued.name, queued.version, queued.fields));
@@ -577,11 +580,11 @@ impl Ngsp {
     }
 
     /// A press of the player. `Silenced`: the server doesn't get it.
-    pub(super) fn press(self: &Arc<Self>, session: &mut Session, out: &mut Out, name: &'static str, version: u32, packet: &Packet) -> P {
-        self.press_inner(session, out, name, version, packet, false)
+    pub(super) fn press(self: &Arc<Self>, session: &mut Session, out: &mut Out, name: &'static str, version: u32, packet: &Packet, macro_replay: bool) -> P {
+        self.press_inner(session, out, name, version, packet, false, macro_replay)
     }
 
-    fn press_inner(self: &Arc<Self>, session: &mut Session, out: &mut Out, name: &'static str, version: u32, packet: &Packet, replaying_queued: bool) -> P {
+    fn press_inner(self: &Arc<Self>, session: &mut Session, out: &mut Out, name: &'static str, version: u32, packet: &Packet, replaying_queued: bool, macro_replay: bool) -> P {
         let Some(pressed) = skill(packet).filter(|skill| skill.kind == 1 && !skill.npc && skill.id != 0) else {
             return P::Pass;
         };
@@ -687,13 +690,25 @@ impl Ngsp {
                 raw
             }
         };
+        if macro_replay && truthy(&rule["localLockon"]) {
+            return self.leave(pressed, "left to the server");
+        }
         let (Some(F::Vec3(loc)), Some(F::Angle(w))) = (packet.get("loc"), packet.get("w")) else {
             return P::Pass;
         };
         if ![loc.x, loc.y, loc.z, *w].into_iter().all(f64::is_finite) || self.library.game_id() == 0 {
             return P::Pass;
         }
-        let at = Position { loc: *loc, w: *w, exact: false };
+        let heading = if rule["type"] == "lockon" && *w == 0.0 {
+            session
+                .last_heading
+                .or_else(|| session.play.position.map(|pos| pos.w))
+                .unwrap_or(*w)
+        } else {
+            session.last_heading = Some(*w);
+            *w
+        };
+        let at = Position { loc: *loc, w: heading, exact: false };
         let instant = job == BERSERKER && base(pressed.id) == 10 && self.has(&session.play, INSTANT_CHARGE);
         if letting_go && !(session.play.chained_active && job == BERSERKER && base(pressed.id) == 15) {
             let active_release_sensitive = session
@@ -890,6 +905,14 @@ impl Ngsp {
                 None => return self.leave(target, "left to the server"),
             }
         }
+        if rule["type"] == "lockonCast"
+            && session
+                .play
+                .current
+                .is_some_and(|cur| base(cur.skill.id) != base(target.id))
+        {
+            return self.leave(target, "lockonCast does not match active skill");
+        }
         if self.guards(job, pressed, target) {
             return self.refuse(pressed, "it has no chain", out);
         }
@@ -922,7 +945,19 @@ impl Ngsp {
         if packet.get("continue") == Some(&F::Bool(true)) {
             self.stop_timers(&mut session.play);
         } else {
-            self.end(session, out, if chain.to.is_some() { 4 } else { 6 }, 0.0, None);
+            let end_reason = if rule["type"] == "lockonCast"
+                && session
+                    .play
+                    .current
+                    .is_some_and(|now| base(now.skill.id) == base(target.id))
+            {
+                36
+            } else if chain.to.is_some() {
+                4
+            } else {
+                6
+            };
+            self.end(session, out, end_reason, 0.0, None);
         }
         self.lock(&mut session.play, &rule, base(pressed.id), motion.real);
         let ready = rule["canInstantCharge"]["abnormal"].as_u64().is_some_and(|id| buffs.contains(&(id as u32)));
@@ -1243,7 +1278,11 @@ impl Ngsp {
             "loc": at.loc, "w": at.w, "stage": part, "speed": cast.motion.speed, "projectileSpeed": cast.motion.animation_speed,
             "effectScale": cast.motion.effect_scale, "moving": false, "target": 0, "animSeq": animation
         });
-        if brawler::is_quick_dash(job, cast.skill.id) && part == 0 && animation.is_empty() {
+        if (brawler::is_quick_dash(job, cast.skill.id) || truthy(&rule["localDest"]))
+            && part == 0
+            && animation.is_empty()
+            && cast.distance != 0.0
+        {
             let dest = brawler::move_position(at.loc, (cast.distance * cast.motion.distance) as f32, at.w);
             stage_packet["dest"] = json!(dest);
         }
@@ -1622,6 +1661,7 @@ impl Ngsp {
     pub(super) fn at(&self, session: &mut Session, packet: &Packet, exact: bool) {
         if let (Some(F::Vec3(loc)), Some(F::Angle(w))) = (packet.get("loc"), packet.get("w")) {
             if [loc.x, loc.y, loc.z, *w].into_iter().all(f64::is_finite) {
+                session.last_heading = Some(*w);
                 session.play.position = Some(Position { loc: *loc, w: *w, exact });
             }
         }
@@ -1643,6 +1683,11 @@ impl Ngsp {
     /// Where the player says to be. Tracks movement while the active local stage is movable,
     /// and silences updates during distance skills so the client does not fight predicted travel.
     pub(super) fn moved(self: &Arc<Self>, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
+        if let Some(F::Angle(w)) = packet.get("w") {
+            if w.is_finite() {
+                session.last_heading = Some(*w);
+            }
+        }
         let kind = packet.get("type").map(toolbox_plugin::game_model::value).and_then(|kind| kind.as_i64());
         if let Some(now) = session.play.current.filter(|now| now.local) {
             if session.play.brawler.active.is_some_and(|fk| fk.local_id == now.id) {
@@ -1683,11 +1728,81 @@ impl Ngsp {
         P::Pass
     }
 
+    pub(super) fn lockon_query(&self, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
+        if !self.playing(session) {
+            return P::Pass;
+        }
+        let (Some(skill), Some(target)) = (
+            skill(packet).filter(|s| s.kind == 1 && !s.npc && s.id != 0),
+            integer(packet, "target").filter(|id| *id != 0),
+        ) else {
+            return P::Pass;
+        };
+        let Some(now) = session.play.current.filter(|now| now.local && base(now.skill.id) == base(skill.id)) else {
+            return P::Pass;
+        };
+        if !self.rule(session, now.skill).is_some_and(|rule| rule["type"] == "lockon") {
+            return P::Pass;
+        }
+        if session.play.lockon_action != Some(now.id) {
+            session.play.lockon_action = Some(now.id);
+            session.play.lockon_locked.clear();
+        }
+        let unk = packet
+            .get("unk")
+            .map(toolbox_plugin::game_model::value)
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let now_ms = (self.clock)();
+        let until = now_ms + self.timeout();
+        session.play.lockon_replies.retain(|_, (exp, count)| now_ms <= *exp && *count > 0);
+        let entry = session.play.lockon_replies.entry((skill.id, target)).or_insert((until, 0));
+        entry.0 = until;
+        entry.1 = entry.1.saturating_add(1);
+        if session.play.lockon_locked.insert(target) {
+            self.note(|| format!("locked skill:{} target:{target}", skill.id));
+            out.push(("S_CAN_LOCKON_TARGET", 3, json!({
+                "target": target, "unk": unk, "skill": skill, "success": true
+            })));
+        }
+        P::Pass
+    }
+
+    pub(super) fn server_lockon(&self, session: &mut Session, packet: &Packet) -> P {
+        let (Some(skill), Some(target)) = (skill(packet), integer(packet, "target")) else {
+            return P::Pass;
+        };
+        let now_ms = (self.clock)();
+        session.play.lockon_replies.retain(|_, (exp, count)| now_ms <= *exp && *count > 0);
+        if packet.get("success") == Some(&F::Bool(true)) {
+            if let Some((_, count)) = session.play.lockon_replies.get_mut(&(skill.id, target)) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    session.play.lockon_replies.remove(&(skill.id, target));
+                }
+                return P::Silenced;
+            }
+        } else {
+            session.play.lockon_replies.remove(&(skill.id, target));
+            session.play.lockon_locked.remove(&target);
+        }
+        P::Pass
+    }
+
     pub(super) fn canceled(self: &Arc<Self>, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
         self.clear_brawler_queue(&mut session.play);
-        if session.play.current.is_some_and(|now| now.local) {
-            if let Some(reason @ (29 | 30)) = packet.get("type").map(toolbox_plugin::game_model::value).and_then(|reason| reason.as_i64()) {
+        if let Some(now) = session.play.current.filter(|now| now.local) {
+            let reason = packet
+                .get("type")
+                .map(toolbox_plugin::game_model::value)
+                .and_then(|reason| reason.as_i64());
+            if let Some(reason @ (29 | 30)) = reason {
                 self.end(session, out, reason as i32, 0.0, None);
+            } else if reason == Some(1)
+                && skill(packet).is_some_and(|s| base(s.id) == base(now.skill.id))
+                && self.rule(session, now.skill).is_some_and(|rule| rule["type"] == "lockon")
+            {
+                self.end(session, out, 1, 0.0, None);
             }
         }
         P::Pass

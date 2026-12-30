@@ -115,7 +115,9 @@ impl SkillBook {
 pub(super) fn played(rule: &Value) -> bool {
     use toolbox_plugin::settings::truthy;
     let held = matches!(rule["type"].as_str(), Some("charging" | "holdInfinite"));
-    (held || matches!(rule["type"].as_str(), None | Some("hold")))
+    let lockon = truthy(&rule["localLockon"])
+        && matches!(rule["type"].as_str(), Some("lockon" | "lockonCast"));
+    (held || lockon || matches!(rule["type"].as_str(), None | Some("hold")))
         && (held || truthy(&rule["length"]))
         && !["forceClip", "onlyTarget", "onlyDefenceSuccess", "setEndpointStage", "sendEndpont", "forceDelay"]
             .iter()
@@ -227,6 +229,34 @@ impl Rules {
             // Divine Charge's `*` rule sets `noRetry` for its granted releases; charging still retries.
             (PRIEST, 28, 0) => {
                 merged.remove("noRetry");
+            }
+            // Priest lock-on skills (`19` Focus Heal, `30` Plague, `33` Lullaby, `35` Energy Stars,
+            // `37` Healing Immersion, `41` Mass Divine Intervention): emulate locally so fast
+            // double-taps at 10-200 ms ping do not cancel waiting on two server RTTs.
+            // Long lock-on windows (`4900` / `54445` / `54545.45 ms`) stay fixed (remove `movable`),
+            // while Focus Heal Velocity / opt-3 (`193000`, `193100`, `701 ms`) keeps `movable: true`
+            // so it scales with ASPD (`701 / aspd`).
+            (PRIEST, 19 | 30 | 33 | 35 | 37 | 41, 0) => {
+                if !matches!(skill, 193000 | 193100) {
+                    merged.remove("movable");
+                }
+                merged.insert("localLockon".into(), json!(true));
+            }
+            // Lock-on casts: `30/33/35/37-10` and `193010`/`193110` are moving skills (`movable: true`),
+            // while regular Focus Heal (`190110..190910`, `193210`) and Mass Divine Intervention (`41-10`)
+            // are stationary (`isStageMovable: [false]`) and scale `speed` with ASPD.
+            (PRIEST, 19 | 30 | 33 | 35 | 37 | 41, 10) => {
+                if skill / 10000 == 41 {
+                    merged.remove("movable");
+                }
+                merged.insert("noRetry".into(), json!(true));
+                merged.insert("localLockon".into(), json!(true));
+            }
+            // Priest Fiery Escape (`26`) and Backstep (`38`): emulate locally with computed backward
+            // `dest` (unslowed) and client `C_NOTIFY_LOCATION_IN_ACTION` reconciliation.
+            (PRIEST, 26 | 38, 0) => {
+                merged.remove("forceClip");
+                merged.insert("localDest".into(), json!(true));
             }
             // The chained version gets the talent of the skill, too.
             (MYSTIC, 23, 30) => {

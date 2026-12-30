@@ -20,6 +20,10 @@ struct Sandbox {
 
 impl Sandbox {
     fn new() -> Option<Self> {
+        Self::with_ping(50.0, 10.0)
+    }
+
+    fn with_ping(ping_ms: f64, jitter_ms: f64) -> Option<Self> {
         let folder = tempfile::tempdir().unwrap();
         let profile = toolbox_native::test_env::release_dir()?;
         let catalog = ProtocolCatalog::load(&profile.join("data"), "pc", 100).unwrap();
@@ -58,6 +62,8 @@ impl Sandbox {
                 {"attributes":{"id":10102,"class":"lancer","race":"human","gender":"male"}},
                 {"attributes":{"id":10104,"class":"berserker","race":"human","gender":"male"}},
                 {"attributes":{"id":10107,"class":"priest","race":"human","gender":"male"}},
+                {"attributes":{"id":10507,"class":"priest","race":"aman","gender":"male"}},
+                {"attributes":{"id":11007,"class":"priest","race":"popori","gender":"female"}},
                 {"attributes":{"id":10108,"class":"elementalist","race":"human","gender":"male"}},
                 {"attributes":{"id":10111,"class":"fighter","race":"human","gender":"male"}},
                 {"attributes":{"id":10211,"class":"fighter","race":"human","gender":"female"}},
@@ -87,8 +93,8 @@ impl Sandbox {
             runtime.clone(),
             core,
             clock.clone(),
-            50.0,
-            10.0,
+            ping_ms,
+            jitter_ms,
         );
         let chat = Chat::install(
             &mut runtime,
@@ -242,6 +248,7 @@ impl Sandbox {
                 "S_ACTION_END" => 5,
                 "S_CANNOT_START_SKILL" => 4,
                 "S_CONNECT_SKILL_ARROW" => 3,
+                "S_CAN_LOCKON_TARGET" => 3,
                 "C_START_SKILL" => 7,
                 "C_PRESS_SKILL" => 4,
                 name => panic!("{name}"),
@@ -251,6 +258,11 @@ impl Sandbox {
             Some(match name.as_str() {
                 "S_ACTION_STAGE" => format!("play {id} part {}", integer(&fields, "stage").unwrap()),
                 "S_ACTION_END" => format!("end {id} type {}", toolbox_native::game_model::value(&fields["type"])),
+                "S_CAN_LOCKON_TARGET" => format!(
+                    "lock {id} target {} ok {}",
+                    integer(&fields, "target").unwrap(),
+                    fields["success"] == F::Bool(true)
+                ),
                 name => format!("{name} {id}"),
             })
         }).collect()
@@ -2014,4 +2026,1313 @@ fn brawler_bull_rush_emits_anim_seq_keeps_retries_on_tap_and_survives_fk_queue_r
     assert!(fk_box.wait(125).is_empty());
     // At t=256 ms, queued Bull Rush fires cleanly!
     assert_eq!(fk_box.wait(1), ["end 220130 type 6", "play 50800 part 0", "C_PRESS_SKILL 50800"]);
+}
+
+fn priest_sandbox(template_id: u32, attack_speed: u32, bonus_speed: u32) -> Option<Sandbox> {
+    priest_sandbox_with_ping(template_id, attack_speed, bonus_speed, 50.0, 10.0)
+}
+
+fn priest_sandbox_with_ping(
+    template_id: u32,
+    attack_speed: u32,
+    bonus_speed: u32,
+    ping_ms: f64,
+    jitter_ms: f64,
+) -> Option<Sandbox> {
+    let mut sandbox = Sandbox::with_ping(ping_ms, jitter_ms)?;
+    sandbox.packet(
+        "S_LOGIN",
+        14,
+        json!({"gameId":111, "templateId":template_id, "alive":true, "name":"Priest"}),
+        false,
+    );
+    sandbox.packet(
+        "S_SPAWN_ME",
+        3,
+        json!({"gameId":111, "alive":true, "loc":{"x":500,"y":600,"z":700}}),
+        false,
+    );
+    sandbox.library.seed_guide_reference(
+        json!({
+            "gameId":111, "templateId":template_id, "job":6, "alive":true,
+            "inven":{"weapon":true}, "attackSpeed":attack_speed, "attackSpeedBonus":bonus_speed,
+            "stamina":1000
+        }),
+        json!({"gameId":222}),
+    );
+    sandbox.dispatch.emitted_packets.clear();
+    Some(sandbox)
+}
+
+#[test]
+fn priest_energy_stars_fast_double_tap_locks_casts_and_matches_server() {
+    let Some(mut sandbox) = priest_sandbox(11007, 110, 55) else { return; };
+    open_chat(&mut sandbox);
+
+    // 1. Separate cast verifies `350400` keeps its fixed 4900 ms lockon window (not shortened by ASPD).
+    let loc0 = json!({"type":0, "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":500.0,"y":600.0,"z":700.0}, "w":1.569});
+    assert!(sandbox.packet("C_PLAYER_LOCATION", 5, loc0, false).1.is_some());
+    let start0 = json!({"skill":350400, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":0.0});
+    assert!(sandbox.packet("C_START_SKILL", 7, start0, false).1.is_some());
+    let stage_fixed = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&stage_fixed).unwrap().id, 350400);
+    assert_eq!(stage_fixed["speed"], F::Float(1.0));
+    assert_eq!(stage_fixed["projectileSpeed"], F::Float(1.0));
+    let F::Angle(w) = stage_fixed["w"] else { panic!() };
+    assert!((w - 1.569).abs() < 0.01, "expected preserved heading 1.569, got {w}");
+    // Confirm stage 0 so timeout doesn't end it, then verify 350400 is still active past 3500 ms.
+    let srv_fixed = json!({
+        "skill":350400, "gameId":111, "templateId":11007, "id":10, "stage":0,
+        "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":0.0,"y":0.0,"z":0.0}, "w":1.569,
+        "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(sandbox.packet(STAGE.0, STAGE.1, srv_fixed, false).1.is_none());
+    assert!(sandbox.wait(3500).is_empty(), "350400 lockon window must stay fixed at 4900 ms");
+    assert_eq!(sandbox.wait(1400), ["end 350400 type 0"]);
+    let srv_fixed_end = json!({
+        "skill":350400, "gameId":111, "templateId":11007, "id":10, "type":0,
+        "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":1.569
+    });
+    assert!(sandbox.packet(END.0, END.1, srv_fixed_end, false).1.is_none());
+
+    // 2. Fast double-tap (like estars.txt): lockon + cast happen before server replies to 350400.
+    let loc1 = json!({"type":0, "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":500.0,"y":600.0,"z":700.0}, "w":1.569});
+    assert!(sandbox.packet("C_PLAYER_LOCATION", 5, loc1, false).1.is_some());
+    let start1 = json!({"skill":350400, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":0.0});
+    assert!(sandbox.packet("C_START_SKILL", 7, start1, false).1.is_some());
+    let st1 = sandbox.received(STAGE.0, STAGE.1);
+    assert_eq!(skill(&st1).unwrap().id, 350400);
+    assert_eq!(st1["speed"], F::Float(1.0));
+    assert_eq!(st1["projectileSpeed"], F::Float(1.0));
+    let F::Angle(w1) = st1["w"] else { panic!() };
+    assert!((w1 - 1.569).abs() < 0.01, "expected preserved heading 1.569, got {w1}");
+
+    // +100 ms: first C_CAN_LOCKON_TARGET is forwarded AND answered immediately with success:true.
+    assert!(sandbox.wait(100).is_empty());
+    let query = json!({"skill":350400, "unk":0, "target":777});
+    assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, query.clone(), false).1.is_some());
+    assert_eq!(sandbox.shown(), ["lock 350400 target 777 ok true"]);
+    // Repeated C_CAN_LOCKON_TARGET for the same target is forwarded without duplicate fake reply.
+    assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, query, false).1.is_some());
+    assert!(sandbox.shown().is_empty());
+
+    // +120 ms: cast 350410 before server S_ACTION_STAGE 350400 arrives.
+    assert!(sandbox.wait(20).is_empty());
+    let cast10 = json!({"skill":350410, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":1.609});
+    assert!(sandbox.packet("C_START_SKILL", 7, cast10, false).1.is_some());
+    let cast_packets = std::mem::take(&mut sandbox.dispatch.emitted_packets);
+    let end_op = sandbox.dispatch.opcode_for_name(END.0).unwrap();
+    let stage_op = sandbox.dispatch.opcode_for_name(STAGE.0).unwrap();
+    assert_eq!(cast_packets.len(), 2);
+    assert_eq!(cast_packets[0].opcode, end_op);
+    assert_eq!(cast_packets[1].opcode, stage_op);
+    let end35 = sandbox.dispatch.parse_packet(END.0, Some(END.1), &cast_packets[0].data).unwrap();
+    assert_eq!(skill(&end35).unwrap().id, 350400);
+    assert_eq!(end35["type"], F::Int32(36));
+    let st35_10 = sandbox.dispatch.parse_packet(STAGE.0, Some(STAGE.1), &cast_packets[1].data).unwrap();
+    assert_eq!(skill(&st35_10).unwrap().id, 350410);
+    assert_eq!(st35_10["speed"], F::Float(1.0));
+    assert_eq!(st35_10["projectileSpeed"], F::Float(1.0));
+
+    // +140 ms: server S_ACTION_STAGE 350400 silenced.
+    assert!(sandbox.wait(20).is_empty());
+    let srv_35_0 = json!({
+        "skill":350400, "gameId":111, "templateId":11007, "id":20, "stage":0,
+        "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":0.0,"y":0.0,"z":0.0}, "w":1.569,
+        "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(sandbox.packet(STAGE.0, STAGE.1, srv_35_0, false).1.is_none());
+
+    // +240 ms: both delayed server S_CAN_LOCKON_TARGET success:true replies are silenced.
+    assert!(sandbox.wait(100).is_empty());
+    let srv_lock = json!({"skill":350400, "unk":0, "target":777, "success":true});
+    assert!(sandbox.packet("S_CAN_LOCKON_TARGET", 3, srv_lock.clone(), false).1.is_none());
+    assert!(sandbox.packet("S_CAN_LOCKON_TARGET", 3, srv_lock, false).1.is_none());
+
+    // +260 ms: server S_ACTION_END 350400 type:36 and S_ACTION_STAGE 350410 are silenced and confirm local 350410.
+    assert!(sandbox.wait(20).is_empty());
+    let srv_end_35_0 = json!({
+        "skill":350400, "gameId":111, "templateId":11007, "id":20, "type":36,
+        "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":1.569
+    });
+    assert!(sandbox.packet(END.0, END.1, srv_end_35_0, false).1.is_none());
+    let srv_35_10 = json!({
+        "skill":350410, "gameId":111, "templateId":11007, "id":21, "stage":0,
+        "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":0.0,"y":0.0,"z":0.0}, "w":1.609,
+        "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(sandbox.packet(STAGE.0, STAGE.1, srv_35_10, false).1.is_none());
+
+    // Walk during 350410 (140 ms already elapsed out of ceil(1433 / (165 / 105)) = 912 ms).
+    let walked = json!({"type":0, "loc":{"x":560.0,"y":680.0,"z":700.0}, "dest":{"x":560.0,"y":680.0,"z":700.0}, "w":1.2});
+    assert!(sandbox.packet("C_PLAYER_LOCATION", 5, walked, false).1.is_some());
+    assert!(sandbox.wait(771).is_empty());
+    let _ = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+    let now = sandbox.time.load(Ordering::Relaxed);
+    sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+    let end_10 = sandbox.received(END.0, END.1);
+    assert_eq!(skill(&end_10).unwrap().id, 350410);
+    assert_eq!(end_10["type"], F::Int32(0));
+    let F::Vec3(end_loc) = end_10["loc"] else { panic!() };
+    assert!((end_loc.x - 560.0).abs() < 0.01 && (end_loc.y - 680.0).abs() < 0.01, "{end_loc:?}");
+
+    let srv_end_10 = json!({
+        "skill":350410, "gameId":111, "templateId":11007, "id":21, "type":0,
+        "loc":{"x":560.0,"y":680.0,"z":700.0}, "w":1.2
+    });
+    assert!(sandbox.packet(END.0, END.1, srv_end_10, false).1.is_none());
+}
+
+#[test]
+fn priest_energy_stars_cancel_denial_rejection_and_scope_guards() {
+    // 1. C_CANCEL_SKILL 350410 type:1 ends local 350400 with type 1 and silences late server packets.
+    let Some(mut sandbox) = priest_sandbox(11007, 110, 55) else { return; };
+    assert!(sandbox.packet("C_START_SKILL", 7, json!({"skill":350400, "loc":{"x":500,"y":600,"z":700}, "w":0.0}), false).1.is_some());
+    assert_eq!(sandbox.shown(), ["play 350400 part 0"]);
+    assert!(sandbox.packet("C_CANCEL_SKILL", 3, json!({"skill":350410, "type":1}), false).1.is_some());
+    assert_eq!(sandbox.shown(), ["end 350400 type 1"]);
+    let srv_35_0 = json!({
+        "skill":350400, "gameId":111, "templateId":11007, "id":30, "stage":0,
+        "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":0.0,"y":0.0,"z":0.0}, "w":0.0,
+        "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+    });
+    assert!(sandbox.packet(STAGE.0, STAGE.1, srv_35_0, false).1.is_none());
+    let srv_cancel_end = json!({
+        "skill":350400, "gameId":111, "templateId":11007, "id":30, "type":1,
+        "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":0.0
+    });
+    assert!(sandbox.packet(END.0, END.1, srv_cancel_end, false).1.is_none());
+
+    // 2. Server S_CAN_LOCKON_TARGET success:false passes through to the client.
+    assert!(sandbox.packet("C_START_SKILL", 7, json!({"skill":350400, "loc":{"x":500,"y":600,"z":700}, "w":0.0}), false).1.is_some());
+    assert_eq!(sandbox.shown(), ["play 350400 part 0"]);
+    assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":888}), false).1.is_some());
+    assert_eq!(sandbox.shown(), ["lock 350400 target 888 ok true"]);
+    assert!(sandbox
+        .packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":888, "success":false}), false)
+        .1
+        .is_some(), "server lockon denial must pass through");
+
+    // 3. Server S_CANNOT_START_SKILL 350400 ends local 350400 immediately with type 99.
+    let Some(mut rej_box) = priest_sandbox(11007, 110, 55) else { return; };
+    assert!(rej_box.packet("C_START_SKILL", 7, json!({"skill":350400, "loc":{"x":500,"y":600,"z":700}, "w":0.0}), false).1.is_some());
+    assert_eq!(rej_box.shown(), ["play 350400 part 0"]);
+    assert!(rej_box
+        .packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":350400}}), false)
+        .1
+        .is_none());
+    assert_eq!(rej_box.shown(), ["end 350400 type 99"]);
+
+    // 4. Scope guards: all Priest lock-ons (19/30/33/35/37/41) and evades (26/38) are played locally;
+    // Priest Retaliate (25) and other classes' lock-on / forceClip skills remain untouched.
+    let rules = Rules::load().unwrap();
+    let priest = rules.for_template(11007).unwrap().unwrap();
+    for id in [
+        190900, 190910, 193000, 193010, 193100, 193110, 193200, 193210,
+        261000, 300800, 300810, 330300, 330310, 350400, 350410, 370200, 370210,
+        380100, 410200, 410210,
+    ] {
+        assert!(data::played(&rules.skill(&priest, id).unwrap()), "Priest {id} must be played");
+    }
+    assert!(rules.skill(&priest, 250100).is_none(), "Priest Retaliate stays disabled in preset");
+    let warrior = rules.for_template(10101).unwrap().unwrap();
+    assert!(!data::played(&rules.skill(&warrior, 20100).unwrap()), "Warrior forceClip stays unplayed");
+    let sorcerer = rules.for_template(10105).unwrap().unwrap();
+    assert!(!data::played(&rules.skill(&sorcerer, 70100).unwrap()), "Sorcerer forceClip stays unplayed");
+    assert!(!data::played(&rules.skill(&sorcerer, 200100).unwrap()), "Sorcerer lockon stays unplayed");
+    let mystic = rules.for_template(10108).unwrap().unwrap();
+    assert!(!data::played(&rules.skill(&mystic, 50100).unwrap()), "Mystic lockon stays unplayed");
+}
+
+#[test]
+fn priest_energy_stars_works_across_10_to_200ms_ping() {
+    let Some(_probe) = Sandbox::with_ping(10.0, 2.0) else { return; };
+
+    enum Event {
+        LockQuery,
+        Cast10,
+        Walk,
+        CancelLockon,
+        PressStart,
+        ServerStage { id: u32, skill: u32, w: f64 },
+        ServerEnd { id: u32, skill: u32, reason: i32, w: f64 },
+        ServerLockon { target: u64, success: bool },
+        ServerCooldown { skill: u32, cooldown: u32 },
+        LocalEndCheck,
+    }
+
+    let server_stage_json = |id: u32, skill_id: u32, w: f64| {
+        json!({
+            "skill":skill_id, "gameId":111, "templateId":11007, "id":id, "stage":0,
+            "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":0.0,"y":0.0,"z":0.0}, "w":w,
+            "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+        })
+    };
+    let server_end_json = |id: u32, skill_id: u32, reason: i32, w: f64| {
+        json!({
+            "skill":skill_id, "gameId":111, "templateId":11007, "id":id, "type":reason,
+            "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":w
+        })
+    };
+
+    // 1. Double-tap & hold matrix across 10..=200 ms ping (including same-ms tie orderings at 100 ms).
+    for (ping_ms, jitter_ms) in [(10u64, 2u64), (30, 5), (50, 8), (100, 10), (140, 10), (200, 20)] {
+        for cast_at_ms in [120u64, 160, 600] {
+            let server_first_orders: &[bool] = if ping_ms == 100 { &[false, true] } else { &[false] };
+            for &server_first in server_first_orders {
+                let mut sandbox = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
+                open_chat(&mut sandbox);
+
+                let ctx = format!("ping={ping_ms} jitter={jitter_ms} cast_at={cast_at_ms} server_first={server_first}");
+                let loc0 = json!({"type":0, "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":500.0,"y":600.0,"z":700.0}, "w":1.569});
+                assert!(sandbox.packet("C_PLAYER_LOCATION", 5, loc0, false).1.is_some(), "{ctx}");
+                let start0 = json!({"skill":350400, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":0.0});
+                assert!(sandbox.packet("C_START_SKILL", 7, start0, false).1.is_some(), "{ctx}");
+                let st0 = sandbox.received(STAGE.0, STAGE.1);
+                assert_eq!(skill(&st0).unwrap().id, 350400, "{ctx}");
+                assert_eq!(st0["speed"], F::Float(1.0), "{ctx}");
+                assert_eq!(st0["projectileSpeed"], F::Float(1.0), "{ctx}");
+                let F::Angle(w0) = st0["w"] else { panic!("{ctx}") };
+                assert!((w0 - 1.569).abs() < 0.01, "{ctx}: expected heading 1.569, got {w0}");
+
+                let mut events = vec![
+                    (ping_ms, if server_first { 0u8 } else { 2 }, Event::ServerStage { id: 10, skill: 350400, w: 1.569 }),
+                    (100, 1, Event::LockQuery),
+                    (100 + ping_ms, 1, Event::ServerLockon { target: 777, success: true }),
+                    (cast_at_ms, 1, Event::Cast10),
+                    (cast_at_ms + ping_ms, 1, Event::ServerCooldown { skill: 350400, cooldown: 13300 }),
+                    (cast_at_ms + ping_ms, 2, Event::ServerEnd { id: 10, skill: 350400, reason: 36, w: 1.569 }),
+                    (cast_at_ms + ping_ms, 3, Event::ServerStage { id: 11, skill: 350410, w: 1.609 }),
+                    (cast_at_ms + 300, 1, Event::Walk),
+                    (cast_at_ms + 912, 0, Event::LocalEndCheck),
+                    (cast_at_ms + ping_ms + 912, 1, Event::ServerEnd { id: 11, skill: 350410, reason: 0, w: 1.2 }),
+                    (cast_at_ms + ping_ms + 950, 9, Event::LocalEndCheck),
+                ];
+                events.sort_by_key(|(t, prio, _)| (*t, *prio));
+
+                let mut t = 0u64;
+                let mut saw_local_end = false;
+                let mut idx = 0;
+                while idx < events.len() {
+                    let next_t = events[idx].0;
+                    if next_t > t {
+                        let emitted = sandbox.wait(next_t - t);
+                        assert!(emitted.is_empty(), "{ctx} at t={next_t}: unexpected {emitted:?}");
+                        t = next_t;
+                    }
+                    match &events[idx].2 {
+                        Event::LockQuery => {
+                            let query = json!({"skill":350400, "unk":0, "target":777});
+                            assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, query, false).1.is_some(), "{ctx}");
+                            assert_eq!(sandbox.shown(), ["lock 350400 target 777 ok true"], "{ctx}");
+                        }
+                        Event::Cast10 => {
+                            let cast10 = json!({"skill":350410, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":1.609});
+                            assert!(sandbox.packet("C_START_SKILL", 7, cast10, false).1.is_some(), "{ctx}");
+                            assert_eq!(sandbox.shown(), ["end 350400 type 36", "play 350410 part 0"], "{ctx}");
+                        }
+                        Event::Walk => {
+                            let walked = json!({"type":0, "loc":{"x":560.0,"y":680.0,"z":700.0}, "dest":{"x":560.0,"y":680.0,"z":700.0}, "w":1.2});
+                            assert!(sandbox.packet("C_PLAYER_LOCATION", 5, walked, false).1.is_some(), "{ctx}");
+                            assert!(sandbox.shown().is_empty(), "{ctx}");
+                        }
+                        Event::ServerStage { id, skill: s, w } => {
+                            assert!(sandbox.packet(STAGE.0, STAGE.1, server_stage_json(*id, *s, *w), false).1.is_none(), "{ctx}");
+                            assert!(sandbox.shown().is_empty(), "{ctx}");
+                        }
+                        Event::ServerEnd { id, skill: s, reason, w } => {
+                            assert!(sandbox.packet(END.0, END.1, server_end_json(*id, *s, *reason, *w), false).1.is_none(), "{ctx}");
+                            assert!(sandbox.shown().is_empty(), "{ctx}");
+                        }
+                        Event::ServerLockon { target, success } => {
+                            let srv_lock = json!({"skill":350400, "unk":0, "target":target, "success":success});
+                            assert!(sandbox.packet("S_CAN_LOCKON_TARGET", 3, srv_lock, false).1.is_none(), "{ctx}");
+                            assert!(sandbox.shown().is_empty(), "{ctx}");
+                        }
+                        Event::ServerCooldown { skill: s, cooldown } => {
+                            let cd = json!({"skill":s, "cooldown":cooldown});
+                            let (_, forwarded) = sandbox.packet("S_START_COOLTIME_SKILL", 3, cd, false);
+                            let raw = forwarded.expect("cooldown must pass through");
+                            let parsed = sandbox.dispatch.parse_packet("S_START_COOLTIME_SKILL", Some(3), &raw).unwrap();
+                            assert_eq!(integer(&parsed, "cooldown"), Some(u64::from(*cooldown) - ping_ms), "{ctx}");
+                        }
+                        Event::LocalEndCheck if !saw_local_end => {
+                            let now = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+                            let _ = now;
+                            // LocalEndCheck fires at exact cast_at_ms + 912 via sandbox.wait(1) check above?
+                            // Undo wait already ran to next_t: check via direct advance without double-ticking.
+                            unreachable!("handled below");
+                        }
+                        Event::LocalEndCheck => {
+                            assert!(sandbox.shown().is_empty(), "{ctx}");
+                        }
+                        Event::CancelLockon | Event::PressStart => unreachable!(),
+                    }
+                    // When the next event is the exact LocalEndCheck for cast_at_ms + 912, advance to it explicitly.
+                    if let Some((end_t, _, Event::LocalEndCheck)) = events.get(idx + 1) {
+                        if !saw_local_end {
+                            if *end_t > t + 1 {
+                                let emitted = sandbox.wait(*end_t - t - 1);
+                                assert!(emitted.is_empty(), "{ctx} before local end at {end_t}: {emitted:?}");
+                                t = *end_t - 1;
+                            }
+                            if *end_t > t {
+                                let now = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+                                sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+                                t += 1;
+                            }
+                            let end10 = sandbox.received(END.0, END.1);
+                            assert_eq!(skill(&end10).unwrap().id, 350410, "{ctx}");
+                            assert_eq!(end10["type"], F::Int32(0), "{ctx}");
+                            let F::Vec3(end_loc) = end10["loc"] else { panic!("{ctx}") };
+                            assert!((end_loc.x - 560.0).abs() < 0.01 && (end_loc.y - 680.0).abs() < 0.01, "{ctx}: {end_loc:?}");
+                            saw_local_end = true;
+                            idx += 2;
+                            continue;
+                        }
+                    }
+                    idx += 1;
+                }
+                assert!(saw_local_end, "{ctx}");
+
+                // Cooldown gating check on the estars.txt double-tap timing (160 ms) for every ping.
+                if cast_at_ms == 160 && !server_first {
+                    let cd_expiry = cast_at_ms + 13300;
+                    let jump_to_before = cd_expiry - 1 - t;
+                    let now = sandbox.time.fetch_add(jump_to_before, Ordering::Relaxed) + jump_to_before;
+                    sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+                    let early = json!({"skill":350400, "loc":{"x":560.0,"y":680.0,"z":700.0}, "w":0.0});
+                    assert!(sandbox.packet("C_START_SKILL", 7, early.clone(), false).1.is_none(), "{ctx}: must block 1ms before cd expiry");
+                    assert_eq!(sandbox.shown(), ["S_CANNOT_START_SKILL 350400"], "{ctx}");
+
+                    let now = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+                    sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+                    assert!(sandbox.packet("C_START_SKILL", 7, early, false).1.is_some(), "{ctx}: must allow at cd expiry");
+                    assert_eq!(sandbox.shown(), ["play 350400 part 0"], "{ctx}");
+                }
+            }
+        }
+    }
+
+    // 2. Cancel + immediate recast race across 10, 100, and 200 ms ping.
+    for (ping_ms, jitter_ms) in [(10u64, 2u64), (100, 10), (200, 20)] {
+        let mut sandbox = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
+        open_chat(&mut sandbox);
+        let ctx = format!("cancel-recast ping={ping_ms}");
+
+        assert!(sandbox.packet("C_START_SKILL", 7, json!({"skill":350400, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":0.0}), false).1.is_some(), "{ctx}");
+        assert_eq!(sandbox.shown(), ["play 350400 part 0"], "{ctx}");
+
+        let mut events = vec![
+            (ping_ms, 0u8, Event::ServerStage { id: 20, skill: 350400, w: 0.0 }),
+            (50, 1, Event::CancelLockon),
+            (50 + ping_ms, 2, Event::ServerEnd { id: 20, skill: 350400, reason: 1, w: 0.0 }),
+            (100, 1, Event::PressStart),
+            (100 + ping_ms, 2, Event::ServerStage { id: 21, skill: 350400, w: 0.0 }),
+            (200, 1, Event::LockQuery),
+            (200 + ping_ms, 2, Event::ServerLockon { target: 777, success: true }),
+            (260, 1, Event::Cast10),
+            (260 + ping_ms, 2, Event::ServerEnd { id: 21, skill: 350400, reason: 36, w: 0.0 }),
+            (260 + ping_ms, 3, Event::ServerStage { id: 22, skill: 350410, w: 1.609 }),
+            (260 + 912, 0, Event::LocalEndCheck),
+            (260 + ping_ms + 912, 2, Event::ServerEnd { id: 22, skill: 350410, reason: 0, w: 1.609 }),
+        ];
+        events.sort_by_key(|(t, prio, _)| (*t, *prio));
+
+        let mut t = 0u64;
+        let mut saw_local_end = false;
+        let mut idx = 0;
+        while idx < events.len() {
+            if let Event::LocalEndCheck = events[idx].2 {
+                let end_t = events[idx].0;
+                if end_t > t + 1 {
+                    let emitted = sandbox.wait(end_t - t - 1);
+                    assert!(emitted.is_empty(), "{ctx} before local end at {end_t}: {emitted:?}");
+                    t = end_t - 1;
+                }
+                if end_t > t {
+                    let now = sandbox.time.fetch_add(1, Ordering::Relaxed) + 1;
+                    sandbox.runtime.clone().advance(&mut sandbox.dispatch, now).unwrap();
+                    t += 1;
+                }
+                assert_eq!(sandbox.shown(), ["end 350410 type 0"], "{ctx}");
+                saw_local_end = true;
+                idx += 1;
+                continue;
+            }
+            let next_t = events[idx].0;
+            if next_t > t {
+                let emitted = sandbox.wait(next_t - t);
+                assert!(emitted.is_empty(), "{ctx} at t={next_t}: unexpected {emitted:?}");
+                t = next_t;
+            }
+            match &events[idx].2 {
+                Event::CancelLockon => {
+                    assert!(sandbox.packet("C_CANCEL_SKILL", 3, json!({"skill":350410, "type":1}), false).1.is_some(), "{ctx}");
+                    assert_eq!(sandbox.shown(), ["end 350400 type 1"], "{ctx}");
+                }
+                Event::PressStart => {
+                    assert!(sandbox.packet("C_START_SKILL", 7, json!({"skill":350400, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":0.0}), false).1.is_some(), "{ctx}");
+                    assert_eq!(sandbox.shown(), ["play 350400 part 0"], "{ctx}");
+                }
+                Event::LockQuery => {
+                    assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":777}), false).1.is_some(), "{ctx}");
+                    assert_eq!(sandbox.shown(), ["lock 350400 target 777 ok true"], "{ctx}");
+                }
+                Event::Cast10 => {
+                    assert!(sandbox.packet("C_START_SKILL", 7, json!({"skill":350410, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":1.609}), false).1.is_some(), "{ctx}");
+                    assert_eq!(sandbox.shown(), ["end 350400 type 36", "play 350410 part 0"], "{ctx}");
+                }
+                Event::ServerStage { id, skill: s, w } => {
+                    assert!(sandbox.packet(STAGE.0, STAGE.1, server_stage_json(*id, *s, *w), false).1.is_none(), "{ctx}");
+                    assert!(sandbox.shown().is_empty(), "{ctx}");
+                }
+                Event::ServerEnd { id, skill: s, reason, w } => {
+                    assert!(sandbox.packet(END.0, END.1, server_end_json(*id, *s, *reason, *w), false).1.is_none(), "{ctx}");
+                    assert!(sandbox.shown().is_empty(), "{ctx}");
+                }
+                Event::ServerLockon { target, success } => {
+                    assert!(sandbox.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":target, "success":success}), false).1.is_none(), "{ctx}");
+                    assert!(sandbox.shown().is_empty(), "{ctx}");
+                }
+                Event::Walk | Event::ServerCooldown { .. } | Event::LocalEndCheck => unreachable!(),
+            }
+            idx += 1;
+        }
+        assert!(saw_local_end, "{ctx}");
+    }
+
+    // 3. Server lockon denial + re-lock recovery across 10, 100, and 200 ms ping.
+    for (ping_ms, jitter_ms) in [(10u64, 2u64), (100, 10), (200, 20)] {
+        let mut sandbox = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
+        open_chat(&mut sandbox);
+        let ctx = format!("denial-relock ping={ping_ms}");
+
+        assert!(sandbox.packet("C_START_SKILL", 7, json!({"skill":350400, "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":0.0}), false).1.is_some(), "{ctx}");
+        assert_eq!(sandbox.shown(), ["play 350400 part 0"], "{ctx}");
+        let srv_stage_t = ping_ms;
+        if srv_stage_t < 100 {
+            assert!(sandbox.wait(srv_stage_t).is_empty(), "{ctx}");
+            assert!(sandbox.packet(STAGE.0, STAGE.1, server_stage_json(30, 350400, 0.0), false).1.is_none(), "{ctx}");
+            assert!(sandbox.wait(100 - srv_stage_t).is_empty(), "{ctx}");
+            assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":777}), false).1.is_some(), "{ctx}");
+            assert_eq!(sandbox.shown(), ["lock 350400 target 777 ok true"], "{ctx}");
+        } else {
+            assert!(sandbox.wait(100).is_empty(), "{ctx}");
+            assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":777}), false).1.is_some(), "{ctx}");
+            assert_eq!(sandbox.shown(), ["lock 350400 target 777 ok true"], "{ctx}");
+            if srv_stage_t > 100 {
+                assert!(sandbox.wait(srv_stage_t - 100).is_empty(), "{ctx}");
+            }
+            assert!(sandbox.packet(STAGE.0, STAGE.1, server_stage_json(30, 350400, 0.0), false).1.is_none(), "{ctx}");
+        }
+        assert!(sandbox.wait(100).is_empty(), "{ctx}");
+        assert!(
+            sandbox
+                .packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":777, "success":false}), false)
+                .1
+                .is_some(),
+            "{ctx}: denial must pass through"
+        );
+        assert!(sandbox.wait(50).is_empty(), "{ctx}");
+        assert!(sandbox.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":350400, "unk":0, "target":777}), false).1.is_some(), "{ctx}");
+        assert_eq!(sandbox.shown(), ["lock 350400 target 777 ok true"], "{ctx}: re-lock after denial must emit success:true");
+    }
+}
+
+#[test]
+fn priest_all_lockons_work_across_10_to_200ms_ping() {
+    let Some(_probe) = Sandbox::with_ping(10.0, 2.0) else { return; };
+
+    let srv_stage = |id: u32, skill_id: u32, stage: u32, speed: f64, w: f64| {
+        json!({
+            "skill":skill_id, "gameId":111, "templateId":11007, "id":id, "stage":stage,
+            "loc":{"x":500.0,"y":600.0,"z":700.0}, "dest":{"x":0.0,"y":0.0,"z":0.0}, "w":w,
+            "speed":speed, "projectileSpeed":speed, "effectScale":1.0, "animSeq":[]
+        })
+    };
+    let srv_end = |id: u32, skill_id: u32, reason: i32, w: f64| {
+        json!({
+            "skill":skill_id, "gameId":111, "templateId":11007, "id":id, "type":reason,
+            "loc":{"x":500.0,"y":600.0,"z":700.0}, "w":w
+        })
+    };
+    let aspd = 165.0_f64 / 105.0; // 110 + 55
+
+    // 1. Healing Immersion (370200/370210 with cooldown:0 reset), Plague (300800/300810 multi-target + denial),
+    //    Lullaby (330300/330310 2-stage [300, 1433]), Mass Divine Intervention (410200/410210 stationary),
+    //    and regular Focus Heal (190900/190910 stationary + chain to Healing Circle 30730) across 10..=200 ms ping.
+    for (ping_ms, jitter_ms) in [(10u64, 2u64), (30, 5), (50, 8), (100, 10), (140, 10), (200, 20)] {
+        // --- A. Healing Immersion (370200 -> 370210) with cooldown reset (`cooldown: 13300` then `cooldown: 0`) ---
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 45, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("immersion ping={ping_ms}");
+            assert!(sb.packet("C_PLAYER_LOCATION", 5, json!({"type":0,"loc":{"x":500,"y":600,"z":700},"dest":{"x":500,"y":600,"z":700},"w":-0.439}), false).1.is_some());
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+            let st0 = sb.received(STAGE.0, STAGE.1);
+            assert_eq!(skill(&st0).unwrap().id, 370200, "{ctx}");
+            let F::Angle(w0) = st0["w"] else { panic!("{ctx}") };
+            assert!((w0 - (-0.439)).abs() < 0.01, "{ctx}: preserved heading");
+
+            // At 160 ms double-tap with lock-on at 100 ms; server 370200 stage arrives at `ping_ms`.
+            let mut events: Vec<(u64, u8, u8)> = vec![
+                (ping_ms, 0, 1),                // srv stage 370200
+                (100, 1, 2),                    // C_CAN_LOCKON_TARGET
+                (100 + ping_ms, 1, 3),          // srv lockon true
+                (160, 1, 4),                    // C_START_SKILL 370210
+                (160 + ping_ms, 1, 5),          // srv cd 13300 + end 36 + cd 0 + stage 370210
+                (160 + 971, 0, 6),              // local end 370210 (ceil(1433 / (155/105)) = 971)
+                (160 + ping_ms + 971, 1, 7),    // srv end 370210
+            ];
+            events.sort_by_key(|e| (e.0, e.1));
+            let mut t = 0u64;
+            for (at, _, kind) in events {
+                if kind == 6 {
+                    if at > t + 1 {
+                        assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                        t = at - 1;
+                    }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    assert_eq!(sb.shown(), ["end 370210 type 0"], "{ctx}");
+                    continue;
+                }
+                if at > t {
+                    assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}");
+                    t = at;
+                }
+                match kind {
+                    1 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(10, 370200, 0, 1.0, -0.439), false).1.is_none(), "{ctx}"),
+                    2 => {
+                        assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":777}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["lock 370200 target 777 ok true"], "{ctx}");
+                    }
+                    3 => assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":777,"success":true}), false).1.is_none(), "{ctx}"),
+                    4 => {
+                        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370210,"loc":{"x":500,"y":600,"z":700},"w":0.291}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["end 370200 type 36", "play 370210 part 0"], "{ctx}");
+                    }
+                    5 => {
+                        assert!(sb.packet("S_START_COOLTIME_SKILL", 3, json!({"skill":370200,"cooldown":13300}), false).1.is_some(), "{ctx}");
+                        assert!(sb.packet(END.0, END.1, srv_end(10, 370200, 36, -0.439), false).1.is_none(), "{ctx}");
+                        assert!(sb.packet("S_START_COOLTIME_SKILL", 3, json!({"skill":370200,"cooldown":0}), false).1.is_some(), "{ctx}");
+                        assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(11, 370210, 0, 1.0, -0.439), false).1.is_none(), "{ctx}");
+                    }
+                    7 => assert!(sb.packet(END.0, END.1, srv_end(11, 370210, 0, -0.439), false).1.is_none(), "{ctx}"),
+                    _ => unreachable!(),
+                }
+            }
+            // Cooldown reset (`cooldown: 0`) lets the player immediately recast 370200 locally.
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some(), "{ctx}");
+            assert_eq!(sb.shown(), ["play 370200 part 0"], "{ctx}: recast after reset must succeed");
+            // `disableOnAbnormal: 805800` leaves 370200 to the server.
+            assert!(sb.packet("C_CANCEL_SKILL", 3, json!({"skill":370210,"type":1}), false).1.is_some());
+            assert_eq!(sb.shown(), ["end 370200 type 1"]);
+            buff(&mut sb, "S_ABNORMALITY_BEGIN", 805800);
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+            assert!(sb.shown().is_empty(), "{ctx}: buff 805800 must leave 370200 to server");
+        }
+
+        // --- B. Plague (300800 -> 300810) multi-target lock-on with mixed allow/deny ---
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("plague ping={ping_ms}");
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":300800,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+            assert_eq!(sb.shown(), ["play 300800 part 0"], "{ctx}");
+
+            let mut events: Vec<(u64, u8, u8)> = vec![
+                (ping_ms, 0, 1),
+                (100, 1, 2),                    // lock 701, 702, 703
+                (100 + ping_ms, 1, 3),          // srv 701:true, 702:true, 703:false
+                (160, 1, 4),                    // cast 300810
+                (160 + ping_ms, 1, 5),          // srv end 36 + stage 300810
+                (160 + 912, 0, 6),              // local end 300810
+                (160 + ping_ms + 912, 1, 7),    // srv end 300810
+            ];
+            events.sort_by_key(|e| (e.0, e.1));
+            let mut t = 0u64;
+            for (at, _, kind) in events {
+                if kind == 6 {
+                    if at > t + 1 {
+                        assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                        t = at - 1;
+                    }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    assert_eq!(sb.shown(), ["end 300810 type 0"], "{ctx}");
+                    continue;
+                }
+                if at > t {
+                    assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}");
+                    t = at;
+                }
+                match kind {
+                    1 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(20, 300800, 0, 1.0, 0.0), false).1.is_none(), "{ctx}"),
+                    2 => {
+                        for target in [701u64, 702, 703] {
+                            assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":300800,"unk":0,"target":target}), false).1.is_some(), "{ctx}");
+                        }
+                        assert_eq!(
+                            sb.shown(),
+                            [
+                                "lock 300800 target 701 ok true",
+                                "lock 300800 target 702 ok true",
+                                "lock 300800 target 703 ok true",
+                            ],
+                            "{ctx}"
+                        );
+                    }
+                    3 => {
+                        assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":300800,"unk":0,"target":701,"success":true}), false).1.is_none(), "{ctx}");
+                        assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":300800,"unk":0,"target":702,"success":true}), false).1.is_none(), "{ctx}");
+                        assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":300800,"unk":0,"target":703,"success":false}), false).1.is_some(), "{ctx}: denial passes through");
+                    }
+                    4 => {
+                        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":300810,"loc":{"x":500,"y":600,"z":700},"w":0.284}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["end 300800 type 36", "play 300810 part 0"], "{ctx}");
+                    }
+                    5 => {
+                        assert!(sb.packet(END.0, END.1, srv_end(20, 300800, 36, 0.0), false).1.is_none(), "{ctx}");
+                        assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(21, 300810, 0, 1.0, 0.284), false).1.is_none(), "{ctx}");
+                    }
+                    7 => assert!(sb.packet(END.0, END.1, srv_end(21, 300810, 0, 0.284), false).1.is_none(), "{ctx}"),
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        // --- C. Ishara's Lullaby (330300 -> 330310, 2-stage cast [300, 1433] = 191 + 912 ms at 110+55) ---
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("lullaby ping={ping_ms}");
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":330300,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+            assert_eq!(sb.shown(), ["play 330300 part 0"], "{ctx}");
+
+            let mut events: Vec<(u64, u8, u8)> = vec![
+                (ping_ms, 0, 1),
+                (100, 1, 2),
+                (100 + ping_ms, 1, 3),
+                (160, 1, 4),                       // cast 330310 stage 0
+                (160 + ping_ms, 1, 5),             // srv end 36 + stage 0
+                (160 + 191, 0, 6),                 // local stage 1
+                (160 + ping_ms + 191, 1, 7),       // srv stage 1
+                (160 + 191 + 912, 0, 8),           // local end 330310
+                (160 + ping_ms + 191 + 912, 1, 9), // srv end 330310
+            ];
+            events.sort_by_key(|e| (e.0, e.1));
+            let mut t = 0u64;
+            for (at, _, kind) in events {
+                if kind == 6 || kind == 8 {
+                    if at > t + 1 {
+                        assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                        t = at - 1;
+                    }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    let expected = if kind == 6 { "play 330310 part 1" } else { "end 330310 type 0" };
+                    assert_eq!(sb.shown(), [expected], "{ctx}");
+                    continue;
+                }
+                if at > t {
+                    assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}");
+                    t = at;
+                }
+                match kind {
+                    1 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(30, 330300, 0, 1.0, 0.0), false).1.is_none(), "{ctx}"),
+                    2 => {
+                        assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":330300,"unk":0,"target":777}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["lock 330300 target 777 ok true"], "{ctx}");
+                    }
+                    3 => assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":330300,"unk":0,"target":777,"success":true}), false).1.is_none(), "{ctx}"),
+                    4 => {
+                        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":330310,"loc":{"x":500,"y":600,"z":700},"w":0.284}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["end 330300 type 36", "play 330310 part 0"], "{ctx}");
+                    }
+                    5 => {
+                        assert!(sb.packet(END.0, END.1, srv_end(30, 330300, 36, 0.0), false).1.is_none(), "{ctx}");
+                        assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(31, 330310, 0, 1.0, 0.284), false).1.is_none(), "{ctx}");
+                    }
+                    7 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(31, 330310, 1, 1.0, 0.284), false).1.is_none(), "{ctx}"),
+                    9 => assert!(sb.packet(END.0, END.1, srv_end(31, 330310, 0, 0.284), false).1.is_none(), "{ctx}"),
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        // --- D. Mass Divine Intervention (410200 -> 410210: stationary ASPD-scaled cast, 615 ms) ---
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("mdi ping={ping_ms}");
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":410200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+            assert_eq!(sb.shown(), ["play 410200 part 0"], "{ctx}");
+
+            let mut events: Vec<(u64, u8, u8)> = vec![
+                (ping_ms, 0, 1),
+                (100, 1, 2),
+                (100 + ping_ms, 1, 3),
+                (160, 1, 4),
+                (160 + ping_ms, 1, 5),
+                (160 + 615, 0, 6),           // ceil(966 / (165/105)) = 615
+                (160 + ping_ms + 615, 1, 7),
+            ];
+            events.sort_by_key(|e| (e.0, e.1));
+            let mut t = 0u64;
+            for (at, _, kind) in events {
+                if kind == 6 {
+                    if at > t + 1 {
+                        assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                        t = at - 1;
+                    }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    assert_eq!(sb.shown(), ["end 410210 type 0"], "{ctx}");
+                    continue;
+                }
+                if at > t {
+                    assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}");
+                    t = at;
+                }
+                match kind {
+                    1 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(40, 410200, 0, 1.0, 0.0), false).1.is_none(), "{ctx}"),
+                    2 => {
+                        assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":410200,"unk":0,"target":801}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["lock 410200 target 801 ok true"], "{ctx}");
+                    }
+                    3 => assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":410200,"unk":0,"target":801,"success":true}), false).1.is_none(), "{ctx}"),
+                    4 => {
+                        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":410210,"loc":{"x":500,"y":600,"z":700},"w":0.5}), false).1.is_some(), "{ctx}");
+                        let packets = std::mem::take(&mut sb.dispatch.emitted_packets);
+                        assert_eq!(packets.len(), 2, "{ctx}");
+                        let st10 = sb.dispatch.parse_packet(STAGE.0, Some(STAGE.1), &packets[1].data).unwrap();
+                        assert_eq!(skill(&st10).unwrap().id, 410210, "{ctx}");
+                        let F::Float(spd) = st10["speed"] else { panic!("{ctx}") };
+                        assert!((f64::from(spd) - aspd).abs() < 0.005, "{ctx}: expected {aspd}, got {spd}");
+                    }
+                    5 => {
+                        assert!(sb.packet(END.0, END.1, srv_end(40, 410200, 36, 0.0), false).1.is_none(), "{ctx}");
+                        assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(41, 410210, 0, aspd, 0.5), false).1.is_none(), "{ctx}");
+                    }
+                    7 => assert!(sb.packet(END.0, END.1, srv_end(41, 410210, 0, 0.5), false).1.is_none(), "{ctx}"),
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        // --- E. Focus Heal Velocity (193000 -> 193010): auto-cast after 701/aspd, fast double-tap, and stale 193010 guard ---
+            // E1. Single-tap auto-cast matching focusheal.txt (4 targets, repeated lockon scan ticks,
+            //     193000 ends at ceil(701 / 1.47619) = 475 ms, client auto-sends 193010 at +1 ms,
+            //     cooldown 1662 on 193000/193010/190900/190910, 193010 ends at ceil(1360 / 1.47619) = 922 ms).
+            {
+                let mut sb = priest_sandbox_with_ping(11007, 110, 45, ping_ms as f64, jitter_ms as f64).unwrap();
+                open_chat(&mut sb);
+                let ctx = format!("fh-velocity-auto ping={ping_ms}");
+                assert!(sb.packet("C_PLAYER_LOCATION", 5, json!({"type":0,"loc":{"x":500,"y":600,"z":700},"dest":{"x":500,"y":600,"z":700},"w":-0.439}), false).1.is_some());
+                assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193000,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+                let st0 = sb.received(STAGE.0, STAGE.1);
+                assert_eq!(skill(&st0).unwrap().id, 193000, "{ctx}");
+                assert_eq!(st0["speed"], F::Float(1.0), "{ctx}");
+                let F::Angle(w0) = st0["w"] else { panic!("{ctx}") };
+                assert!((w0 - (-0.439)).abs() < 0.01, "{ctx}: preserved heading");
+
+                let mut events: Vec<(u64, u8, u8)> = vec![
+                    (ping_ms, 0, 1),                 // srv stage 193000
+                    (100, 1, 2),                     // 1st scan: 4 targets
+                    (200, 1, 10),                    // 2nd scan: repeated 4 targets (no duplicate fake reply)
+                    (100 + ping_ms, 2, 3),           // srv lockon true x4 (once per target)
+                    (475, 0, 4),                     // local end 193000 type 0 (ceil(701 / 1.47619) = 475)
+                    (476, 1, 5),                     // auto C_START_SKILL 193010
+                    (475 + ping_ms, 1, 6),           // srv end 193000 type 0
+                    (476 + ping_ms, 1, 7),           // srv stage 193010
+                    (476 + 760 + ping_ms, 1, 11),    // srv cooldowns (1662 on 193010/190900/190910/193000)
+                    (476 + 922, 0, 8),               // local end 193010 (ceil(1360 / 1.47619) = 922)
+                    (476 + ping_ms + 922, 1, 9),     // srv end 193010
+                ];
+                events.sort_by_key(|e| (e.0, e.1));
+                let mut t = 0u64;
+                for (at, _, kind) in events {
+                    if kind == 4 || kind == 8 {
+                        if at > t + 1 {
+                            assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                            t = at - 1;
+                        }
+                        if at > t {
+                            let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                            sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                            t += 1;
+                        }
+                        let expected = if kind == 4 { "end 193000 type 0" } else { "end 193010 type 0" };
+                        assert_eq!(sb.shown(), [expected], "{ctx}");
+                        continue;
+                    }
+                    if at > t {
+                        assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}");
+                        t = at;
+                    }
+                    match kind {
+                        1 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(50, 193000, 0, 1.0, -0.439), false).1.is_none(), "{ctx}"),
+                        2 => {
+                            for target in [901u64, 902, 903, 904] {
+                                assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":193000,"unk":0,"target":target}), false).1.is_some(), "{ctx}");
+                            }
+                            assert_eq!(
+                                sb.shown(),
+                                [
+                                    "lock 193000 target 901 ok true",
+                                    "lock 193000 target 902 ok true",
+                                    "lock 193000 target 903 ok true",
+                                    "lock 193000 target 904 ok true",
+                                ],
+                                "{ctx}"
+                            );
+                        }
+                        10 => {
+                            for target in [901u64, 902, 903, 904] {
+                                assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":193000,"unk":0,"target":target}), false).1.is_some(), "{ctx}");
+                            }
+                            assert!(sb.shown().is_empty(), "{ctx}: repeat scan ticks must not emit duplicate fake lockons");
+                        }
+                        3 => {
+                            for target in [901u64, 902, 903, 904] {
+                                assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":193000,"unk":0,"target":target,"success":true}), false).1.is_none(), "{ctx}");
+                            }
+                        }
+                        5 => {
+                            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193010,"loc":{"x":500,"y":600,"z":700},"w":-0.314}), false).1.is_some(), "{ctx}");
+                            let st10 = sb.received(STAGE.0, STAGE.1);
+                            assert_eq!(skill(&st10).unwrap().id, 193010, "{ctx}");
+                            assert_eq!(st10["speed"], F::Float(1.0), "{ctx}");
+                        }
+                        6 => assert!(sb.packet(END.0, END.1, srv_end(50, 193000, 0, -0.439), false).1.is_none(), "{ctx}"),
+                        7 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(51, 193010, 0, 1.0, -0.439), false).1.is_none(), "{ctx}"),
+                        11 => {
+                            for cd_skill in [193010u32, 190900, 190910, 193000] {
+                                let (_, raw) = sb.packet("S_START_COOLTIME_SKILL", 3, json!({"skill":cd_skill,"cooldown":1662}), false);
+                                let parsed = sb.dispatch.parse_packet("S_START_COOLTIME_SKILL", Some(3), &raw.unwrap()).unwrap();
+                                assert_eq!(integer(&parsed, "cooldown"), Some(1662 - ping_ms), "{ctx}");
+                            }
+                        }
+                        9 => assert!(sb.packet(END.0, END.1, srv_end(51, 193010, 0, -0.439), false).1.is_none(), "{ctx}"),
+                        _ => unreachable!(),
+                    }
+                }
+                // Cooldown gating matches focusheal.txt: blocked 1 ms before expiry, allowed at expiry.
+                let cd_expiry = 476 + 760 + 1662;
+                let jump = cd_expiry - 1 - t;
+                let now = sb.time.fetch_add(jump, Ordering::Relaxed) + jump;
+                sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193000,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_none(), "{ctx}");
+                assert_eq!(sb.shown(), ["S_CANNOT_START_SKILL 193000"], "{ctx}");
+                let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193000,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some(), "{ctx}");
+                assert_eq!(sb.shown(), ["play 193000 part 0"], "{ctx}");
+            }
+
+        // E2. Focus Heal Velocity fast double-tap at 160 ms + chain to Healing Circle (30700 -> 30730).
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("fh-velocity-fast ping={ping_ms}");
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193000,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+            assert_eq!(sb.shown(), ["play 193000 part 0"], "{ctx}");
+
+            let mut events: Vec<(u64, u8, u8)> = vec![
+                (ping_ms, 0, 1),
+                (100, 1, 2),
+                (100 + ping_ms, 1, 3),
+                (160, 1, 4),
+                (160 + ping_ms, 1, 5),
+                (160 + 866, 0, 6),
+                (160 + ping_ms + 866, 1, 7),
+            ];
+            events.sort_by_key(|e| (e.0, e.1));
+            let mut t = 0u64;
+            for (at, _, kind) in events {
+                if kind == 6 {
+                    if at > t + 1 {
+                        assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                        t = at - 1;
+                    }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    assert_eq!(sb.shown(), ["end 193010 type 0"], "{ctx}");
+                    continue;
+                }
+                if at > t {
+                    assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}");
+                    t = at;
+                }
+                match kind {
+                    1 => assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(52, 193000, 0, 1.0, 0.0), false).1.is_none(), "{ctx}"),
+                    2 => {
+                        assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":193000,"unk":0,"target":901}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["lock 193000 target 901 ok true"], "{ctx}");
+                    }
+                    3 => assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":193000,"unk":0,"target":901,"success":true}), false).1.is_none(), "{ctx}"),
+                    4 => {
+                        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193010,"loc":{"x":500,"y":600,"z":700},"w":0.4}), false).1.is_some(), "{ctx}");
+                        assert_eq!(sb.shown(), ["end 193000 type 36", "play 193010 part 0"], "{ctx}");
+                    }
+                    5 => {
+                        assert!(sb.packet(END.0, END.1, srv_end(52, 193000, 36, 0.0), false).1.is_none(), "{ctx}");
+                        assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(53, 193010, 0, 1.0, 0.4), false).1.is_none(), "{ctx}");
+                    }
+                    7 => assert!(sb.packet(END.0, END.1, srv_end(53, 193010, 0, 0.4), false).1.is_none(), "{ctx}"),
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        // E3. Interrupting 193000 with Backstep (380100) followed 7 ms later by stale 193010 must NOT cancel Backstep!
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 45, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("fh-stale-193010 ping={ping_ms}");
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193000,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+            assert_eq!(sb.shown(), ["play 193000 part 0"], "{ctx}");
+            assert!(sb.wait(200).is_empty(), "{ctx}");
+            // Player interrupts 193000 with Backstep 380100.
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":380100,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some(), "{ctx}");
+            assert_eq!(sb.shown(), ["end 193000 type 6", "play 380100 part 0"], "{ctx}");
+            // 7 ms later, client fires stale C_START_SKILL 193010: left to server, Backstep stays alive!
+            assert!(sb.wait(7).is_empty(), "{ctx}");
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193010,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some(), "{ctx}");
+            assert!(sb.shown().is_empty(), "{ctx}: stale 193010 must not cancel active Backstep");
+            // Server rejects stale 193010 without affecting Backstep.
+            assert!(sb.packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":193010}}), false).1.is_none());
+            assert!(sb.shown().is_empty(), "{ctx}");
+            // Confirm Backstep so retries stop and Backstep completes naturally at 446 ms after start.
+            assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(60, 380100, 0, 155.0 / 105.0, 0.0), false).1.is_none(), "{ctx}");
+            assert!(sb.wait(438).is_empty(), "{ctx}");
+            assert_eq!(sb.wait(1), ["end 380100 type 0"], "{ctx}");
+        }
+    }
+
+    // 2. Regular Focus Heal (190900 -> 190910) keeps fixed 54.5s lock-on window, scales 190910 speed with ASPD,
+    //    and chains into fast Healing Circle (30700 -> 30730).
+    let mut sb = priest_sandbox_with_ping(11007, 110, 55, 140.0, 10.0).unwrap();
+    open_chat(&mut sb);
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":190900,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    assert_eq!(sb.shown(), ["play 190900 part 0"]);
+    assert!(sb.packet(STAGE.0, STAGE.1, srv_stage(70, 190900, 0, 1.0, 0.0), false).1.is_none());
+    // Still active at +40000 ms (fixed 54545.45 ms, NOT divided by 1.571x = 34711 ms!).
+    assert!(sb.wait(40_000).is_empty(), "190900 lock-on window must not shrink with ASPD");
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":190910,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    let packets = std::mem::take(&mut sb.dispatch.emitted_packets);
+    assert_eq!(packets.len(), 2);
+    let st10 = sb.dispatch.parse_packet(STAGE.0, Some(STAGE.1), &packets[1].data).unwrap();
+    assert_eq!(skill(&st10).unwrap().id, 190910);
+    let F::Float(spd) = st10["speed"] else { panic!() };
+    assert!((f64::from(spd) - aspd).abs() < 0.005, "190910 expected {aspd}, got {spd}");
+    // Pressing Healing Circle (30700) chains out of 190910 to 30730 locally!
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":30700,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    assert_eq!(sb.shown(), ["end 190910 type 4", "play 30730 part 0"]);
+}
+
+#[test]
+fn priest_backstep_and_fiery_escape_work_across_10_to_200ms_ping() {
+    let Some(_probe) = Sandbox::with_ping(10.0, 2.0) else { return; };
+
+    let aspd = 155.0_f64 / 105.0; // backstep.txt: attackSpeed 110 + bonus 45 = 1.47619
+
+    // 1. Race-specific Backstep distances: Human M (10107: -211.52), Amani M (10507: -215.3), Elin (11007: -200).
+    for (template_id, expected_dist) in [(10107u32, -211.52_f64), (10507, -215.3), (11007, -200.0)] {
+        let mut sb = priest_sandbox_with_ping(template_id, 110, 45, 50.0, 5.0).unwrap();
+        open_chat(&mut sb);
+        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":380100,"loc":{"x":500.0,"y":600.0,"z":700.0},"w":0.0}), false).1.is_some());
+        let st = sb.received(STAGE.0, STAGE.1);
+        assert_eq!(skill(&st).unwrap().id, 380100);
+        let F::Vec3(dest) = st["dest"] else { panic!() };
+        assert!((dest.x - (500.0 + expected_dist)).abs() < 0.05 && (dest.y - 600.0).abs() < 0.05, "tpl={template_id} dest={dest:?}");
+    }
+
+    // 2. Full Backstep (380100) + Fiery Escape (261000) lifecycle across 10..=200 ms ping.
+    for (ping_ms, jitter_ms) in [(10u64, 2u64), (30, 5), (50, 8), (100, 10), (140, 10), (200, 20)] {
+        // --- A. Backstep (380100): exact dest (matching backstep.txt w=-1.879), noInterrupt double-tap,
+        //        C_CANCEL_SKILL type:2, C_PLAYER_LOCATION silencing, wall-clipped C_NOTIFY_LOCATION_IN_ACTION,
+        //        retry rejection silencing, and cooldown gating. ---
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 45, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("backstep ping={ping_ms}");
+            let start_loc = json!({"x": -130311.0, "y": -113525.0, "z": 248.0});
+            let w = -1.879_f64;
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":380100,"moving":true,"loc":start_loc,"w":w}), false).1.is_some(), "{ctx}");
+            let st = sb.received(STAGE.0, STAGE.1);
+            assert_eq!(skill(&st).unwrap().id, 380100, "{ctx}");
+            let F::Float(spd) = st["speed"] else { panic!("{ctx}") };
+            assert!((f64::from(spd) - aspd).abs() < 0.005, "{ctx}: expected {aspd}, got {spd}");
+            let F::Vec3(dest) = st["dest"] else { panic!("{ctx}") };
+            let exp_x = -130311.0 - 200.0 * w.cos();
+            let exp_y = -113525.0 - 200.0 * w.sin();
+            assert!((dest.x - exp_x).abs() < 0.1 && (dest.y - exp_y).abs() < 0.1, "{ctx}: dest={dest:?}");
+
+            // Immediate double-tap 380100 is refused by `noInterrupt: [26, 38]`.
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":380100,"loc":start_loc,"w":w}), false).1.is_none(), "{ctx}");
+            assert_eq!(sb.shown(), ["S_CANNOT_START_SKILL 380100"], "{ctx}");
+
+            // Stray C_PLAYER_LOCATION during Backstep is silenced so client does not fight predicted slide.
+            assert!(sb.packet("C_PLAYER_LOCATION", 5, json!({"type":0,"loc":start_loc,"dest":start_loc,"w":w}), false).1.is_none(), "{ctx}");
+
+            // Scheduled timeline across retries (25, 50 ms), server confirm (`ping_ms`), retry rejections,
+            // wall-clipped C_NOTIFY_LOCATION_IN_ACTION (180 ms), C_CANCEL_SKILL type:2 (350 ms),
+            // cooldown (`120 + ping_ms`), local end (`446 ms`), and server end (`446 + ping_ms`).
+            let retries = if ping_ms < 25 { 0 } else if ping_ms < 50 { 1 } else { 2 };
+            let mut events: Vec<(u64, u8, u8)> = vec![
+                (ping_ms, 2, 1),                // srv stage 380100 (at ping=50, retry timer at 50 fires before packet arrives)
+                (120 + ping_ms, 1, 2),          // srv cooldown 3390
+                (180, 1, 3),                    // wall-clipped C_NOTIFY_LOCATION_IN_ACTION
+                (350, 1, 4),                    // C_CANCEL_SKILL type:2 (must pass through & not end early)
+                (446, 0, 5),                    // local end 380100 at wall-clipped loc
+                (446 + ping_ms, 1, 6),          // srv end 380100
+            ];
+            if retries >= 1 {
+                events.push((25, 0, 10));
+                events.push((25 + ping_ms, 3, 11));
+            }
+            if retries >= 2 {
+                events.push((50, 0, 10));
+                events.push((50 + ping_ms, 3, 11));
+            }
+            events.sort_by_key(|e| (e.0, e.1));
+
+            let clip_x = -130280.0_f64;
+            let clip_y = -113430.0_f64;
+            let mut t = 0u64;
+            for (at, _, kind) in events {
+                if kind == 10 {
+                    // Retry timer fires at exact 25 / 50 ms.
+                    if at > t + 1 {
+                        assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                        t = at - 1;
+                    }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    assert_eq!(sb.shown(), ["C_START_SKILL 380100"], "{ctx}");
+                    continue;
+                }
+                if kind == 5 {
+                    if at > t + 1 {
+                        assert!(sb.wait(at - t - 1).is_empty(), "{ctx}");
+                        t = at - 1;
+                    }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    let end = sb.received(END.0, END.1);
+                    assert_eq!(skill(&end).unwrap().id, 380100, "{ctx}");
+                    assert_eq!(end["type"], F::Int32(0), "{ctx}");
+                    let F::Vec3(end_loc) = end["loc"] else { panic!("{ctx}") };
+                    assert!((end_loc.x - clip_x).abs() < 0.1 && (end_loc.y - clip_y).abs() < 0.1, "{ctx}: wall-clipped loc {end_loc:?}");
+                    continue;
+                }
+                if at > t {
+                    assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}");
+                    t = at;
+                }
+                match kind {
+                    1 => {
+                        let srv = json!({
+                            "skill":380100,"gameId":111,"templateId":11007,"id":80,"stage":0,
+                            "loc":start_loc,"dest":{"x":exp_x,"y":exp_y,"z":249.0},"w":w,
+                            "speed":aspd,"projectileSpeed":aspd,"effectScale":1.0,"animSeq":[]
+                        });
+                        assert!(sb.packet(STAGE.0, STAGE.1, srv, false).1.is_none(), "{ctx}");
+                    }
+                    2 => {
+                        let (_, raw) = sb.packet("S_START_COOLTIME_SKILL", 3, json!({"skill":380100,"cooldown":3390}), false);
+                        let parsed = sb.dispatch.parse_packet("S_START_COOLTIME_SKILL", Some(3), &raw.unwrap()).unwrap();
+                        assert_eq!(integer(&parsed, "cooldown"), Some(3390 - ping_ms), "{ctx}");
+                    }
+                    3 => {
+                        let clip = json!({"skill":{"type":1,"id":380100},"stage":0,"loc":{"x":clip_x,"y":clip_y,"z":248.0},"w":w});
+                        assert!(sb.packet("C_NOTIFY_LOCATION_IN_ACTION", 4, clip, false).1.is_some(), "{ctx}");
+                    }
+                    4 => {
+                        assert!(sb.packet("C_CANCEL_SKILL", 3, json!({"skill":380100,"type":2}), false).1.is_some(), "{ctx}");
+                        assert!(sb.shown().is_empty(), "{ctx}: type 2 cancel must not end local Backstep");
+                    }
+                    6 => {
+                        let srv = json!({
+                            "skill":380100,"gameId":111,"templateId":11007,"id":80,"type":0,
+                            "loc":{"x":clip_x,"y":clip_y,"z":248.0},"w":w
+                        });
+                        assert!(sb.packet(END.0, END.1, srv, false).1.is_none(), "{ctx}");
+                    }
+                    11 => {
+                        // Retry rejection after server confirmed 380100 must be silenced!
+                        assert!(sb.packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":380100}}), false).1.is_none(), "{ctx}");
+                        assert!(sb.shown().is_empty(), "{ctx}");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+
+            // Cooldown gating: blocked 1 ms before expiry, allowed at expiry.
+            let cd_expiry = 120 + 3390;
+            let jump = cd_expiry - 1 - t;
+            let now = sb.time.fetch_add(jump, Ordering::Relaxed) + jump;
+            sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":380100,"loc":start_loc,"w":w}), false).1.is_none(), "{ctx}");
+            assert_eq!(sb.shown(), ["S_CANNOT_START_SKILL 380100"], "{ctx}");
+            let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+            sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":380100,"loc":start_loc,"w":w}), false).1.is_some(), "{ctx}");
+            assert_eq!(sb.shown(), ["play 380100 part 0"], "{ctx}");
+        }
+
+        // --- B. Fiery Escape (261000): -250.5 dest, 753 ms natural end loc without C_NOTIFY_LOCATION_IN_ACTION,
+        //        server confirmation across 10..=200 ms ping, and chain to Healing Circle (30700 -> 30730). ---
+        {
+            let mut sb = priest_sandbox_with_ping(11007, 110, 45, ping_ms as f64, jitter_ms as f64).unwrap();
+            open_chat(&mut sb);
+            let ctx = format!("fiery-escape ping={ping_ms}");
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":261000,"loc":{"x":500.0,"y":600.0,"z":700.0},"w":0.0}), false).1.is_some(), "{ctx}");
+            let st = sb.received(STAGE.0, STAGE.1);
+            assert_eq!(skill(&st).unwrap().id, 261000, "{ctx}");
+            let F::Vec3(dest) = st["dest"] else { panic!("{ctx}") };
+            assert!((dest.x - 249.5).abs() < 0.05 && (dest.y - 600.0).abs() < 0.05, "{ctx}: dest={dest:?}");
+
+            let retries = if ping_ms < 25 { 0 } else if ping_ms < 50 { 1 } else { 2 };
+            let mut events: Vec<(u64, u8, u8)> = vec![
+                (ping_ms, 2, 1),                // srv stage 261000
+                (753, 0, 2),                    // local end (ceil(1111 / (155/105)) = 753)
+                (753 + ping_ms, 1, 3),          // srv end 261000
+            ];
+            if retries >= 1 { events.push((25, 0, 10)); }
+            if retries >= 2 { events.push((50, 0, 10)); }
+            events.sort_by_key(|e| (e.0, e.1));
+
+            let mut t = 0u64;
+            for (at, _, kind) in events {
+                if kind == 10 {
+                    if at > t + 1 { assert!(sb.wait(at - t - 1).is_empty(), "{ctx}"); t = at - 1; }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    assert_eq!(sb.shown(), ["C_START_SKILL 261000"], "{ctx}");
+                    continue;
+                }
+                if kind == 2 {
+                    if at > t + 1 { assert!(sb.wait(at - t - 1).is_empty(), "{ctx}"); t = at - 1; }
+                    if at > t {
+                        let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                        sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                        t += 1;
+                    }
+                    let end = sb.received(END.0, END.1);
+                    assert_eq!(skill(&end).unwrap().id, 261000, "{ctx}");
+                    let F::Vec3(loc) = end["loc"] else { panic!("{ctx}") };
+                    assert!((loc.x - 249.5).abs() < 0.05 && (loc.y - 600.0).abs() < 0.05, "{ctx}: end loc {loc:?}");
+                    continue;
+                }
+                if at > t { assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}"); t = at; }
+                match kind {
+                    1 => {
+                        let srv = json!({
+                            "skill":261000,"gameId":111,"templateId":11007,"id":90,"stage":0,
+                            "loc":{"x":500.0,"y":600.0,"z":700.0},"dest":{"x":249.5,"y":600.0,"z":700.0},"w":0.0,
+                            "speed":aspd,"projectileSpeed":aspd,"effectScale":1.0,"animSeq":[]
+                        });
+                        assert!(sb.packet(STAGE.0, STAGE.1, srv, false).1.is_none(), "{ctx}");
+                    }
+                    3 => {
+                        let srv = json!({
+                            "skill":261000,"gameId":111,"templateId":11007,"id":90,"type":0,
+                            "loc":{"x":249.5,"y":600.0,"z":700.0},"w":0.0
+                        });
+                        assert!(sb.packet(END.0, END.1, srv, false).1.is_none(), "{ctx}");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+
+            // Chaining Healing Circle (30700 -> 30730) out of Fiery Escape ends 261000 at current loc with type 4!
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":261000,"loc":{"x":500.0,"y":600.0,"z":700.0},"w":0.0}), false).1.is_some());
+            sb.shown();
+            assert!(sb.packet("C_START_SKILL", 7, json!({"skill":30700,"loc":{"x":380.0,"y":600.0,"z":700.0},"w":0.0}), false).1.is_some());
+            assert_eq!(sb.shown(), ["end 261000 type 4", "play 30730 part 0"], "{ctx}");
+        }
+    }
+
+    // 3. Slowed Fiery Escape (50% slow buff 18806): emits clipped animSeq (125.25) and zeroed dest.
+    {
+        let mut sb = priest_sandbox_with_ping(11007, 110, 45, 100.0, 10.0).unwrap();
+        open_chat(&mut sb);
+        buff(&mut sb, "S_ABNORMALITY_BEGIN", 18806);
+        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":261000,"loc":{"x":500.0,"y":600.0,"z":700.0},"w":0.0}), false).1.is_some());
+        let st = sb.received(STAGE.0, STAGE.1);
+        assert_eq!(skill(&st).unwrap().id, 261000);
+        let F::Vec3(dest) = st["dest"] else { panic!() };
+        assert_eq!((dest.x, dest.y, dest.z), (0.0, 0.0, 0.0), "slowed evade must zero dest");
+        let F::Array(seq) = &st["animSeq"] else { panic!() };
+        assert_eq!(seq.len(), 1);
+        let F::Object(step) = &seq[0] else { panic!() };
+        let F::Float(dist) = step["distance"] else { panic!() };
+        assert!((dist - 125.25).abs() < 0.05, "expected 125.25 slowed distance, got {dist}");
+    }
+
+    // 4. Full server rejection of Backstep (all 3 attempts rejected) ends local Backstep with type 99 across 10, 100, 200 ms.
+    for (ping_ms, jitter_ms) in [(10u64, 2u64), (100, 10), (200, 20)] {
+        let mut sb = priest_sandbox_with_ping(11007, 110, 45, ping_ms as f64, jitter_ms as f64).unwrap();
+        open_chat(&mut sb);
+        let ctx = format!("backstep-reject ping={ping_ms}");
+        assert!(sb.packet("C_START_SKILL", 7, json!({"skill":380100,"loc":{"x":500.0,"y":600.0,"z":700.0},"w":0.0}), false).1.is_some(), "{ctx}");
+        assert_eq!(sb.shown(), ["play 380100 part 0"], "{ctx}");
+
+        let mut events: Vec<(u64, u8, u8)> = vec![
+            (25, 0, 1),          // retry #2
+            (50, 0, 1),          // retry #3
+            (ping_ms, 1, 2),     // reject #1
+            (25 + ping_ms, 1, 2),// reject #2
+            (50 + ping_ms, 1, 3),// reject #3 -> ends local 380100 type 99!
+        ];
+        events.sort_by_key(|e| (e.0, e.1));
+        let mut t = 0u64;
+        for (at, _, kind) in events {
+            if kind == 1 {
+                if at > t + 1 { assert!(sb.wait(at - t - 1).is_empty(), "{ctx}"); t = at - 1; }
+                if at > t {
+                    let now = sb.time.fetch_add(1, Ordering::Relaxed) + 1;
+                    sb.runtime.clone().advance(&mut sb.dispatch, now).unwrap();
+                    t += 1;
+                }
+                assert_eq!(sb.shown(), ["C_START_SKILL 380100"], "{ctx}");
+                continue;
+            }
+            if at > t { assert!(sb.wait(at - t).is_empty(), "{ctx} at t={at}"); t = at; }
+            assert!(sb.packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":380100}}), false).1.is_none(), "{ctx}");
+            if kind == 3 {
+                assert_eq!(sb.shown(), ["end 380100 type 99"], "{ctx}");
+            } else {
+                assert!(sb.shown().is_empty(), "{ctx}");
+            }
+        }
+    }
 }
