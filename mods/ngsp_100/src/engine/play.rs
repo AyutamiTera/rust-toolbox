@@ -1019,6 +1019,10 @@ impl Ngsp {
                 6
             };
             self.end(session, out, end_reason, 0.0, None);
+            // Keep the new cast's heading even if ending Flying Kick wrote its mid-flight position.
+            if let Some(pos) = session.play.position.as_mut() {
+                pos.w = at.w;
+            }
         }
         self.lock(&mut session.play, &rule, base(pressed.id), motion.real);
         let ready = rule["canInstantCharge"]["abnormal"].as_u64().is_some_and(|id| buffs.contains(&(id as u32)));
@@ -1379,7 +1383,7 @@ impl Ngsp {
             "loc": at.loc, "w": at.w, "stage": part, "speed": cast.motion.speed, "projectileSpeed": cast.motion.animation_speed,
             "effectScale": cast.motion.effect_scale, "moving": false, "target": 0, "animSeq": animation
         });
-        if (brawler::is_quick_dash(job, cast.skill.id) || truthy(&rule["localDest"]))
+        if truthy(&rule["localDest"])
             && part == 0
             && animation.is_empty()
             && cast.distance != 0.0
@@ -1868,6 +1872,29 @@ impl Ngsp {
         }
     }
 
+    /// Whether `target` is another player currently in the local player's party or raid.
+    fn in_party_target(&self, target: u64) -> bool {
+        if self.library.is_me(target) || !self.model.party.in_party() {
+            return false;
+        }
+        if self.model.party.member(target).is_some() {
+            return true;
+        }
+        let Some(entity) = self.library.entity_data(target) else {
+            return false;
+        };
+        let (Some(sid), Some(pid)) = (
+            entity.get("serverId").and_then(Value::as_u64).filter(|v| *v != 0),
+            entity.get("playerId").and_then(Value::as_u64).filter(|v| *v != 0),
+        ) else {
+            return false;
+        };
+        self.model.party.members().iter().any(|member| {
+            member.get("serverId").and_then(Value::as_u64) == Some(sid)
+                && member.get("playerId").and_then(Value::as_u64) == Some(pid)
+        })
+    }
+
     pub(super) fn lockon_query(&self, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
         if !self.playing(session) {
             return P::Pass;
@@ -1881,7 +1908,10 @@ impl Ngsp {
         let Some(now) = session.play.current.filter(|now| now.local && base(now.skill.id) == base(skill.id)) else {
             return P::Pass;
         };
-        if !self.rule(session, now.skill).is_some_and(|rule| rule["type"] == "lockon") {
+        let Some(rule) = self.rule(session, now.skill).filter(|rule| rule["type"] == "lockon") else {
+            return P::Pass;
+        };
+        if truthy(&rule["partyLockon"]) && !self.in_party_target(target) {
             return P::Pass;
         }
         if session.play.lockon_action != Some(now.id) {

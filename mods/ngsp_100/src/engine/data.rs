@@ -256,6 +256,9 @@ impl Rules {
                     merged.remove("movable");
                 }
                 merged.insert("localLockon".into(), json!(true));
+                if matches!(skill / 10000, 37 | 41) {
+                    merged.insert("partyLockon".into(), json!(true));
+                }
             }
             // Lock-on casts: `30/33/35/37-10` and `193010`/`193110` are moving skills (`movable: true`),
             // while regular Focus Heal (`190110..190910`, `193210`) and Mass Divine Intervention (`41-10`)
@@ -304,6 +307,7 @@ impl Rules {
             // `10153150` lasts 6000 ms on Asura) instead of leaving evades to server RTT.
             (BRAWLER, 40, _) => {
                 merged.remove("forceClip");
+                merged.insert("localDest".into(), json!(true));
                 if skill % 100 == 0 {
                     merged.insert("addAbnormal".into(), json!({"10153150": 6000}));
                 }

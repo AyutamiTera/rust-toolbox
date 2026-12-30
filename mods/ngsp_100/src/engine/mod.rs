@@ -274,7 +274,7 @@ pub(crate) fn install(
     let settings = services.settings.get("ngsp_100")?;
     let client = services.client.as_ref().map_or(0, |client| client.client_id);
     let replay = services.settings.number(&format!("macro-replay:{client}"));
-    for feature in ["me.abnormalities", "inventory", "glyphs", "talents"] {
+    for feature in ["me.abnormalities", "inventory", "party", "glyphs", "talents"] {
         model.initialize(dispatch, feature)?;
     }
     let ngsp = Arc::new(Ngsp {

@@ -85,7 +85,7 @@ impl Sandbox {
         }
         let model =
             Model::install(data, &mut runtime, &core, &mut dispatch, clock.clone()).unwrap();
-        for feature in ["me.abnormalities", "inventory", "glyphs", "talents"] {
+        for feature in ["me.abnormalities", "inventory", "party", "glyphs", "talents"] {
             model.initialize(&mut dispatch, feature).unwrap();
         }
         let ping = Ping::prediction_fixture(
@@ -2006,6 +2006,97 @@ fn brawler_quick_dash_emulates_double_dash_with_dest_exact_loc_and_rollback() {
 }
 
 #[test]
+fn brawler_quick_dash_preserves_direction_after_flying_kick_and_ledge_falls() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let confirm_fk = |sandbox: &mut Sandbox, id: u32, skill_id: u32| {
+        let srv = json!({
+            "skill":skill_id, "gameId":111, "templateId":10111, "id":id, "stage":0,
+            "loc":{"x":500,"y":600,"z":700}, "dest":{"x":0,"y":0,"z":0}, "w":0,
+            "speed":1.25, "projectileSpeed":1.25, "effectScale":1.0, "animSeq":[]
+        });
+        assert!(sandbox.packet(STAGE.0, STAGE.1, srv, false).1.is_none());
+    };
+    let start_fk = |sandbox: &mut Sandbox, hay_id: u32, fk_id: u32| {
+        assert!(sandbox.press(60101));
+        sandbox.shown();
+        confirm_fk(sandbox, hay_id, 60101);
+        sandbox.wait(420);
+        assert!(sandbox.press(220100));
+        assert_eq!(sandbox.shown(), ["end 60101 type 4", "play 220130 part 0"]);
+        confirm_fk(sandbox, fk_id, 220130);
+    };
+
+    // 1. Direct cancel of Flying Kick (w = 0) into Quick Dash holding another direction (w = PI/2).
+    let Some(mut sandbox) = brawler_sandbox(10111, 100, 25) else { return; };
+    start_fk(&mut sandbox, 140, 141);
+    sandbox.wait(300); // past 256 ms cancel window
+    let sideways = json!({
+        "skill":400100, "loc":{"x":500,"y":600,"z":700}, "w":FRAC_PI_2
+    });
+    assert!(sandbox.packet("C_START_SKILL", 7, sideways, false).1.is_some());
+    let packets = std::mem::take(&mut sandbox.dispatch.emitted_packets);
+    let end_op = sandbox.dispatch.opcode_for_name(END.0).unwrap();
+    let stage_op = sandbox.dispatch.opcode_for_name(STAGE.0).unwrap();
+    let end = sandbox
+        .dispatch
+        .parse_packet(END.0, Some(END.1), &packets.iter().find(|p| p.opcode == end_op).unwrap().data)
+        .unwrap();
+    assert_eq!(skill(&end).unwrap().id, 220130);
+    let F::Vec3(end_loc) = end["loc"] else { panic!() };
+    let F::Angle(end_w) = end["w"] else { panic!() };
+    assert!(end_w.abs() < 0.01, "Flying Kick should end along its own facing: {end_w}");
+    let qd = sandbox
+        .dispatch
+        .parse_packet(STAGE.0, Some(STAGE.1), &packets.iter().find(|p| p.opcode == stage_op).unwrap().data)
+        .unwrap();
+    assert_eq!(skill(&qd).unwrap().id, 400100);
+    let F::Angle(qd_w) = qd["w"] else { panic!() };
+    assert!((qd_w - FRAC_PI_2).abs() < 0.01, "Quick Dash must keep held-key w, got {qd_w}");
+    let F::Vec3(qd_dest) = qd["dest"] else { panic!() };
+    assert!(
+        (qd_dest.x - end_loc.x).abs() < 0.1 && (qd_dest.y - (end_loc.y + 144.0)).abs() < 0.1,
+        "Quick Dash dest must travel +144 along PI/2, got {qd_dest:?} from {end_loc:?}"
+    );
+
+    // 2. Queued cancel of Flying Kick (w = 0) into Quick Dash holding backwards (w = PI).
+    let Some(mut q_box) = brawler_sandbox(10111, 100, 25) else { return; };
+    start_fk(&mut q_box, 142, 143);
+    q_box.wait(100); // inside 256 ms cancel window -> queued
+    let back = json!({
+        "skill":400100, "loc":{"x":500,"y":600,"z":700}, "w":PI
+    });
+    assert!(!q_box.packet("C_START_SKILL", 7, back, false).1.is_some());
+    assert!(q_box.wait(155).is_empty());
+    let now = q_box.time.fetch_add(1, Ordering::Relaxed) + 1;
+    q_box.runtime.clone().advance(&mut q_box.dispatch, now).unwrap();
+    let packets = std::mem::take(&mut q_box.dispatch.emitted_packets);
+    let end = q_box
+        .dispatch
+        .parse_packet(END.0, Some(END.1), &packets.iter().find(|p| p.opcode == end_op).unwrap().data)
+        .unwrap();
+    let F::Vec3(fk_loc) = end["loc"] else { panic!() };
+    let qd = q_box
+        .dispatch
+        .parse_packet(STAGE.0, Some(STAGE.1), &packets.iter().find(|p| p.opcode == stage_op).unwrap().data)
+        .unwrap();
+    assert_eq!(skill(&qd).unwrap().id, 400100);
+    let F::Angle(qd_w) = qd["w"] else { panic!() };
+    assert!((qd_w.abs() - PI).abs() < 0.01, "Queued Quick Dash must keep backward w, got {qd_w}");
+    let F::Vec3(qd_dest) = qd["dest"] else { panic!() };
+    assert!(
+        (qd_dest.x - (fk_loc.x - 144.0)).abs() < 0.1 && (qd_dest.y - fk_loc.y).abs() < 0.1,
+        "Queued Quick Dash dest must travel -144 along PI, got {qd_dest:?} from {fk_loc:?}"
+    );
+
+    // 3. Falling off a ledge during Quick Dash (`C_PLAYER_LOCATION type: 2`) ends at the fall coords.
+    let fall_at = json!({"x":560,"y":600,"z":640});
+    q_box.packet("C_PLAYER_LOCATION", 5, json!({"type":2,"loc":fall_at,"dest":fall_at,"w":PI}), false);
+    let fall_end = q_box.received(END.0, END.1);
+    let F::Vec3(fall_loc) = fall_end["loc"] else { panic!() };
+    assert_eq!((fall_loc.x, fall_loc.z, fall_end["type"].clone()), (560.0, 640.0, F::Int32(33)));
+}
+
+#[test]
 fn brawler_bull_rush_emits_anim_seq_keeps_retries_on_tap_and_survives_fk_queue_release() {
     let Some(mut sandbox) = brawler_sandbox(10111, 95, 54) else { return; };
     let press_bull = |sandbox: &mut Sandbox, press: bool| {
@@ -2609,6 +2700,12 @@ fn priest_all_lockons_work_across_10_to_200ms_ping() {
         {
             let mut sb = priest_sandbox_with_ping(11007, 110, 45, ping_ms as f64, jitter_ms as f64).unwrap();
             open_chat(&mut sb);
+            sb.packet(
+                "S_PARTY_MEMBER_LIST",
+                7,
+                json!({"members":[{"serverId":1,"playerId":7770,"gameId":777,"name":"Ally","class":0,"online":true}]}),
+                false,
+            );
             let ctx = format!("immersion ping={ping_ms}");
             assert!(sb.packet("C_PLAYER_LOCATION", 5, json!({"type":0,"loc":{"x":500,"y":600,"z":700},"dest":{"x":500,"y":600,"z":700},"w":-0.439}), false).1.is_some());
             assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
@@ -2817,6 +2914,12 @@ fn priest_all_lockons_work_across_10_to_200ms_ping() {
         {
             let mut sb = priest_sandbox_with_ping(11007, 110, 55, ping_ms as f64, jitter_ms as f64).unwrap();
             open_chat(&mut sb);
+            sb.packet(
+                "S_PARTY_MEMBER_LIST",
+                7,
+                json!({"members":[{"serverId":1,"playerId":8010,"gameId":801,"name":"Tank","class":1,"online":true}]}),
+                false,
+            );
             let ctx = format!("mdi ping={ping_ms}");
             assert!(sb.packet("C_START_SKILL", 7, json!({"skill":410200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
             assert_eq!(sb.shown(), ["play 410200 part 0"], "{ctx}");
@@ -3088,6 +3191,97 @@ fn priest_all_lockons_work_across_10_to_200ms_ping() {
     // Pressing Healing Circle (30700) chains out of 190910 to 30730 locally!
     assert!(sb.packet("C_START_SKILL", 7, json!({"skill":30700,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
     assert_eq!(sb.shown(), ["end 190910 type 4", "play 30730 part 0"]);
+}
+
+#[test]
+fn priest_party_lockons_ignore_non_party_targets_and_track_membership() {
+    let Some(mut sb) = priest_sandbox_with_ping(11007, 110, 45, 50.0, 5.0) else { return; };
+    open_chat(&mut sb);
+
+    // 1. Solo Priest: Healing Immersion (370200) must NOT fake-lock onto outsiders or self.
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    assert_eq!(sb.shown(), ["play 370200 part 0"]);
+    for target in [999u64, 111] {
+        assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":target}), false).1.is_some());
+        assert!(sb.shown().is_empty(), "solo Healing Immersion must not fake-lock target {target}");
+        assert!(
+            sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":target,"success":false}), false)
+                .1
+                .is_some(),
+            "server denial for target {target} must pass through"
+        );
+    }
+    assert!(sb.packet("C_CANCEL_SKILL", 3, json!({"skill":370200,"type":1}), false).1.is_some());
+    assert_eq!(sb.shown(), ["end 370200 type 1"]);
+
+    // Same for Mass Divine Intervention (410200) when solo.
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":410200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    assert_eq!(sb.shown(), ["play 410200 part 0"]);
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":410200,"unk":0,"target":999}), false).1.is_some());
+    assert!(sb.shown().is_empty(), "solo MDI must not fake-lock non-party targets");
+    assert!(sb.packet("C_CANCEL_SKILL", 3, json!({"skill":410200,"type":1}), false).1.is_some());
+    assert_eq!(sb.shown(), ["end 410200 type 1"]);
+
+    // 2. Join a party/raid: member 777 has direct gameId, member 778 already spawned before list sent gameId=0.
+    sb.packet(
+        "S_SPAWN_USER",
+        15,
+        json!({"serverId":1,"playerId":7780,"gameId":778,"loc":{"x":510,"y":600,"z":700},"templateId":10101,"name":"LateId","alive":true}),
+        false,
+    );
+    sb.packet(
+        "S_PARTY_MEMBER_LIST",
+        7,
+        json!({"members":[
+            {"serverId":1,"playerId":1110,"gameId":111,"name":"Me","class":6,"online":true},
+            {"serverId":1,"playerId":7770,"gameId":777,"name":"Ally","class":0,"online":true},
+            {"serverId":1,"playerId":7780,"gameId":0,"name":"LateId","class":0,"online":true}
+        ]}),
+        false,
+    );
+
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    assert_eq!(sb.shown(), ["play 370200 part 0"]);
+    // Party members 777 and 778 lock immediately; outsider 999 and self 111 do not.
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":777}), false).1.is_some());
+    assert_eq!(sb.shown(), ["lock 370200 target 777 ok true"]);
+    assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":777,"success":true}), false).1.is_none());
+
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":778}), false).1.is_some());
+    assert_eq!(sb.shown(), ["lock 370200 target 778 ok true"]);
+    assert!(sb.packet("S_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":778,"success":true}), false).1.is_none());
+
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":999}), false).1.is_some());
+    assert!(sb.shown().is_empty(), "outsider 999 must not lock during Healing Immersion");
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":111}), false).1.is_some());
+    assert!(sb.shown().is_empty(), "self 111 must not lock during Healing Immersion");
+
+    // 3. Removing a member (`S_LEAVE_PARTY_MEMBER`) and leaving party (`S_LEAVE_PARTY`) revoke lock-on immediately.
+    sb.packet("S_LEAVE_PARTY_MEMBER", 2, json!({"serverId":1,"playerId":7770,"name":"Ally"}), false);
+    assert!(sb.packet("C_CANCEL_SKILL", 3, json!({"skill":370200,"type":1}), false).1.is_some());
+    sb.shown();
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    sb.shown();
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":777}), false).1.is_some());
+    assert!(sb.shown().is_empty(), "departed member 777 must no longer fake-lock");
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":778}), false).1.is_some());
+    assert_eq!(sb.shown(), ["lock 370200 target 778 ok true"]);
+
+    sb.packet("S_LEAVE_PARTY", 1, json!({}), false);
+    assert!(sb.packet("C_CANCEL_SKILL", 3, json!({"skill":370200,"type":1}), false).1.is_some());
+    sb.shown();
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":370200,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    sb.shown();
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":370200,"unk":0,"target":778}), false).1.is_some());
+    assert!(sb.shown().is_empty(), "after S_LEAVE_PARTY no one fake-locks on Healing Immersion");
+    assert!(sb.packet("C_CANCEL_SKILL", 3, json!({"skill":370200,"type":1}), false).1.is_some());
+    sb.shown();
+
+    // 4. Focus Heal (193000) is NOT party-restricted and still locks on non-party allies.
+    assert!(sb.packet("C_START_SKILL", 7, json!({"skill":193000,"loc":{"x":500,"y":600,"z":700},"w":0.0}), false).1.is_some());
+    sb.shown();
+    assert!(sb.packet("C_CAN_LOCKON_TARGET", 3, json!({"skill":193000,"unk":0,"target":999}), false).1.is_some());
+    assert_eq!(sb.shown(), ["lock 193000 target 999 ok true"]);
 }
 
 #[test]
