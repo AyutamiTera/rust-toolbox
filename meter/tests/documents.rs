@@ -412,3 +412,82 @@ fn timed_alerts_need_combat_and_know_every_id_of_a_buff() {
     meter.buff(boss, 101210, 1, 1, Some(150_000_000), now);
     assert!(!warns(&meter, &endurance));
 }
+#[test]
+fn an_alert_keeps_its_identity_while_its_time_runs() {
+    use std::time::{Duration, Instant};
+    let (mut meter, mut catalog) = setup();
+    catalog.skill_tsv("200\tCommon\tCommon\tLancer\tHit II\tFalse\t\ticon\n").unwrap();
+    let xml = |title: &str| format!("<events>
+        <abnormality ingame=\"true\" remaining_seconds_before_trigger=\"30\" rewarn_timeout_seconds=\"1\" trigger=\"Ending\" target=\"Party\">
+            <abnormalities><abnormality>7</abnormality><abnormality>8</abnormality></abnormalities>
+            <actions>
+                <notify><balloon title_text=\"{title} {{time_left}}\" body_text=\"\" display_time=\"3000\"/></notify>
+                <notify><balloon title_text=\"Fixed\" body_text=\"\" display_time=\"3000\"/></notify>
+            </actions>
+        </abnormality>
+        <cooldown ingame=\"true\" skill_id=\"0\" only_resetted=\"false\">
+            <actions><notify><balloon title_text=\"Ready\" body_text=\"\" display_time=\"3000\"/></notify></actions>
+        </cooldown>
+        <common_afk priority=\"0\">
+            <actions><notify><balloon title_text=\"{{afk_title}}\" body_text=\"{{afk_body}}\" display_time=\"3000\"/></notify></actions>
+        </common_afk>
+    </events>");
+    let mut evaluator = Evaluator::new(Rules::parse(&xml("Buff")).unwrap());
+    let start = UNIX_EPOCH_TICKS;
+    let second = 10_000_000;
+    // Another id of the rule takes over in between.
+    meter.buff(1, 7, 1, 1, Some(5 * second), start);
+    let mut fire = |meter: &Meter, evaluator: &mut Evaluator, at: i64, signals: &[Signal]| {
+        evaluator.evaluate_with_options(meter, &catalog, signals, start + at * second, true, false, true)
+    };
+    assert!(fire(&meter, &mut evaluator, 0, &[]).is_empty());
+    let first = fire(&meter, &mut evaluator, 1, &[]);
+    meter.end_buff(1, 7, start + 2 * second);
+    meter.buff(1, 8, 1, 1, Some(4 * second), start + second);
+    let next = fire(&meter, &mut evaluator, 3, &[]);
+    assert_eq!((first.len(), next.len()), (2, 2));
+    assert_eq!((first[0].title.as_str(), next[0].title.as_str()), ("Buff 00:00:04", "Buff 00:00:02"));
+    assert!(first[0].identity.is_some());
+    assert_eq!(first[0].identity, next[0].identity);
+    assert_ne!(first[0].identity, first[1].identity, "Two alerts of one rule");
+    assert!(first[1].countdown.is_none(), "Nothing to count down");
+
+    // The text at a given moment, down to the end and after it.
+    let mut shown = first[0].clone();
+    let ends = Instant::now() + Duration::from_secs(4000);
+    shown.countdown.as_mut().unwrap().ends = ends;
+    for (left, text) in [(3_725_999, "01:02:05"), (2000, "00:00:02"), (1999, "00:00:01"), (300, "00:00:00"), (0, "0")] {
+        shown.count_down(ends - Duration::from_millis(left));
+        assert_eq!(shown.title, format!("Buff {text}"));
+    }
+    shown.count_down(ends + Duration::from_secs(9));
+    assert_eq!(shown.title, "Buff 0");
+    // None of it gets into the alert file.
+    let saved = serde_json::to_value(&first[0]).unwrap();
+    assert!(saved.get("identity").is_none() && saved.get("countdown").is_none());
+
+    // Another player with the same buff.
+    meter.end_buff(1, 8, start + 4 * second);
+    meter.buff(2, 7, 1, 1, Some(10 * second), start + 4 * second);
+    fire(&meter, &mut evaluator, 5, &[]);
+    let other = fire(&meter, &mut evaluator, 6, &[]);
+    assert_eq!(other[0].title, "Buff 00:00:08");
+    assert_ne!(other[0].identity, first[0].identity);
+
+    // An edited rule is another alert, one that was only read again is not.
+    for (title, same) in [("Buff", true), ("Other", false)] {
+        let mut evaluator = Evaluator::new(Rules::parse(&xml(title)).unwrap());
+        fire(&meter, &mut evaluator, 5, &[]);
+        let again = fire(&meter, &mut evaluator, 6, &[]);
+        assert_eq!(again[0].identity == other[0].identity, same, "{title}");
+    }
+
+    let skills = [100, 200, 100].map(|skill| Signal::Cooldown { skill, reset: true });
+    let skills = fire(&meter, &mut evaluator, 6, &skills);
+    assert_eq!(skills.len(), 3);
+    assert_ne!(skills[0].identity, skills[1].identity);
+    assert_eq!(skills[0].identity, skills[2].identity);
+    let whisper = [Signal::Afk { title: "Whisper: Ally".into(), body: "hi".into() }];
+    let whisper = fire(&meter, &mut evaluator, 6, &whisper);
+    assert!(whisper[0].identity.is_none() && whisper[0].countdown.is_none());
+}

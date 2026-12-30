@@ -243,13 +243,19 @@ impl Sandbox {
             ) {
                 return None;
             }
+            if matches!(name.as_str(), "S_INSTANT_DASH" | "S_INSTANT_MOVE") {
+                let fields = self.dispatch.parse_packet(&name, Some(3), &packet.data).unwrap();
+                let F::Vec3(loc) = fields["loc"] else { panic!() };
+                let target = integer(&fields, "target").map_or(String::new(), |target| format!(" target {target}"));
+                return Some(format!("{name} {:.0} {:.0} {:.0}{target}", loc.x, loc.y, loc.z));
+            }
             let version = match name.as_str() {
                 "S_ACTION_STAGE" => 9,
                 "S_ACTION_END" => 5,
                 "S_CANNOT_START_SKILL" => 4,
                 "S_CONNECT_SKILL_ARROW" => 3,
                 "S_CAN_LOCKON_TARGET" => 3,
-                "C_START_SKILL" => 7,
+                "C_START_SKILL" | "C_START_TARGETED_SKILL" => 7,
                 "C_PRESS_SKILL" => 4,
                 name => panic!("{name}"),
             };
@@ -1992,11 +1998,11 @@ fn brawler_quick_dash_emulates_double_dash_with_dest_exact_loc_and_rollback() {
     assert!(rej_box.press(400100));
     assert_eq!(rej_box.shown(), ["play 400100 part 0"]);
 
-    // 4. Other classes' `forceClip` evades (e.g. Warrior Evasive Roll 20100) remain unplayed.
+    // 4. Other classes' `forceClip` evades (e.g. Lancer Backstep 260100) remain unplayed.
     let rules = Rules::load().unwrap();
-    let warrior = rules.for_template(10101).unwrap().unwrap();
-    let roll = rules.skill(&warrior, 20100).unwrap();
-    assert!(!data::played(&roll), "non-Brawler forceClip evades must stay unplayed");
+    let lancer = rules.for_template(10102).unwrap().unwrap();
+    let backstep = rules.skill(&lancer, 260100).unwrap();
+    assert!(!data::played(&backstep), "non-Brawler forceClip evades must stay unplayed");
 }
 
 #[test]
@@ -2271,8 +2277,8 @@ fn priest_energy_stars_cancel_denial_rejection_and_scope_guards() {
         assert!(data::played(&rules.skill(&priest, id).unwrap()), "Priest {id} must be played");
     }
     assert!(rules.skill(&priest, 250100).is_none(), "Priest Retaliate stays disabled in preset");
-    let warrior = rules.for_template(10101).unwrap().unwrap();
-    assert!(!data::played(&rules.skill(&warrior, 20100).unwrap()), "Warrior forceClip stays unplayed");
+    let slayer = rules.for_template(10103).unwrap().unwrap();
+    assert!(!data::played(&rules.skill(&slayer, 150100).unwrap()), "Slayer forceClip stays unplayed");
     let sorcerer = rules.for_template(10105).unwrap().unwrap();
     assert!(!data::played(&rules.skill(&sorcerer, 70100).unwrap()), "Sorcerer forceClip stays unplayed");
     assert!(!data::played(&rules.skill(&sorcerer, 200100).unwrap()), "Sorcerer lockon stays unplayed");
@@ -3371,4 +3377,334 @@ fn priest_backstep_and_fiery_escape_work_across_10_to_200ms_ping() {
             }
         }
     }
+}
+
+fn warrior_sandbox(template: u32, bonus: u32, ping_ms: f64) -> Option<Sandbox> {
+    let mut sandbox = Sandbox::with_ping(ping_ms, 3.0)?;
+    sandbox.library.seed_guide_reference(
+        json!({
+            "gameId":111,"templateId":template,"job":0,"alive":true,
+            "inven":{"weapon":true},"attackSpeed":120,"attackSpeedBonus":bonus,"stamina":1500
+        }),
+        json!({"gameId":222}),
+    );
+    open_chat(&mut sandbox);
+    Some(sandbox)
+}
+
+/// Charging Slash as the game asked for it in a recorded fight, and what the server answered.
+mod slash {
+    use super::*;
+
+    pub const DASH: u32 = 161000;
+    pub const STRIKE: u32 = 161001;
+    const W: f64 = -1.43110820129806;
+    const TARGET: u64 = 333;
+    const TO_GAME: &str = "S_INSTANT_DASH -130546 -114059 263 target 333";
+
+    pub fn from() -> Value { json!({"x":-130614.25,"y":-113570.16,"z":248.26}) }
+
+    pub fn dash(sandbox: &mut Sandbox) -> bool {
+        sandbox.packet("C_START_TARGETED_SKILL", 7, json!({
+            "skill":DASH, "loc":from(), "w":W, "dest":{"x":-130545.58,"y":-114059.38,"z":263.26},
+            "targets":[{"gameId":TARGET,"hitCylinderId":0}]
+        }), false).1.is_some()
+    }
+    pub fn press(sandbox: &mut Sandbox, skill: u32) -> bool {
+        sandbox.packet("C_START_SKILL", 7, json!({"skill":skill,"loc":from(),"w":W}), false).1.is_some()
+    }
+    pub fn stage(sandbox: &mut Sandbox, id: u32, skill: u32) -> bool {
+        sandbox.packet(STAGE.0, STAGE.1, json!({
+            "skill":skill, "gameId":111, "templateId":10101, "id":id, "stage":0, "loc":from(), "dest":from(),
+            "w":W, "speed":1.0, "projectileSpeed":1.0, "effectScale":1.0, "animSeq":[]
+        }), false).1.is_some()
+    }
+    pub fn moves(sandbox: &mut Sandbox, x: f64) -> bool {
+        sandbox.packet("S_INSTANT_DASH", 3, json!({
+            "gameId":111, "target":TARGET, "loc":{"x":x,"y":-114059.59,"z":249}, "w":W
+        }), false).1.is_some()
+    }
+    pub fn end(sandbox: &mut Sandbox, id: u32, skill: u32, reason: i32) -> bool {
+        sandbox.packet(END.0, END.1, json!({
+            "id":id, "gameId":111, "templateId":10101, "type":reason, "skill":skill,
+            "loc":{"x":-130611.37,"y":-113590.65,"z":249}, "w":W
+        }), false).1.is_some()
+    }
+    pub fn reject(sandbox: &mut Sandbox, skill: u32) -> bool {
+        sandbox.packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":0,"id":skill}}), false).1.is_some()
+    }
+    /// Pressed, and 45 ms later the game was told to move.
+    pub fn dashing(sandbox: &mut Sandbox) {
+        assert!(dash(sandbox));
+        assert_eq!(sandbox.shown(), ["play 161000 part 0"]);
+        assert_eq!(sandbox.wait(45), ["C_START_TARGETED_SKILL 161000", TO_GAME]);
+    }
+    /// The place of the only end that was shown.
+    pub fn ended_at(sandbox: &mut Sandbox, reason: i32) -> Vec3 {
+        let end = sandbox.received(END.0, END.1);
+        assert_eq!(end["type"], F::Int32(reason));
+        let F::Vec3(loc) = end["loc"] else { panic!() };
+        loc
+    }
+
+    #[test]
+    fn it_is_played_at_once_and_goes_on_with_the_strike_at_any_ping() {
+        for ping in [25_u64, 44, 70, 120, 200] {
+            let Some(mut sandbox) = warrior_sandbox(10101, 115, ping as f64) else { return; };
+            assert!(dash(&mut sandbox));
+            let shown = sandbox.received(STAGE.0, STAGE.1);
+            assert_eq!((skill(&shown).unwrap().id, &shown["speed"], &shown["projectileSpeed"]), (DASH, &F::Float(1.0), &F::Float(1.0)));
+            // As the server sends it, too: the character stays until it is told to move.
+            let (F::Vec3(loc), F::Vec3(dest)) = (&shown["loc"], &shown["dest"]) else { panic!() };
+            assert_eq!((loc.x, loc.y), (dest.x, dest.y));
+
+            // What happens in which millisecond, each answer as long after its press as the ping.
+            let mut due: Vec<(u64, u8)> = vec![
+                (25, 0), (40, 1), (50, 2), (75, 3), (100, 3),
+                (ping, 10), (25 + ping, 11), (22 + ping, 12), (50 + ping, 13), (51 + ping, 14), (75 + ping, 15),
+            ];
+            due.sort_unstable();
+            let mut answered = false;
+            let mut now = 0;
+            for (at, what) in due {
+                let mut shown = sandbox.wait(at - now);
+                now = at;
+                let context = format!("ping {ping} at {at}: {what}");
+                match what {
+                    0 => assert_eq!(shown, ["C_START_TARGETED_SKILL 161000"], "{context}"),
+                    1 => assert_eq!(shown, [TO_GAME], "{context}"),
+                    2 => {
+                        // The last try of the dash is due now as well.
+                        shown.retain(|line| line != "C_START_TARGETED_SKILL 161000");
+                        assert!(shown.is_empty(), "{context} {shown:?}");
+                        assert!(press(&mut sandbox, STRIKE), "{context}");
+                        assert_eq!(sandbox.shown(), ["end 161000 type 6", "play 161001 part 0"], "{context}");
+                    }
+                    3 => assert_eq!(shown, ["C_START_SKILL 161001"].repeat(usize::from(!answered)), "{context}"),
+                    _ => {
+                        shown.retain(|line| !line.starts_with("C_START"));
+                        assert!(shown.is_empty(), "{context} {shown:?}");
+                        assert!(!match what {
+                            10 => stage(&mut sandbox, 70, DASH),
+                            11 => reject(&mut sandbox, DASH),
+                            12 => moves(&mut sandbox, -130545.44),
+                            13 => end(&mut sandbox, 70, DASH, 6),
+                            14 => { answered = true; stage(&mut sandbox, 71, STRIKE) }
+                            _ => reject(&mut sandbox, STRIKE),
+                        }, "{context}: the game knows already");
+                        assert!(sandbox.shown().is_empty(), "{context}");
+                    }
+                }
+            }
+            // 800 at a speed of 235 / 120.
+            assert_eq!(sandbox.wait(50 + 409 - now), ["end 161001 type 0"], "ping {ping}");
+        }
+    }
+
+    #[test]
+    fn with_a_tiny_ping_the_servers_own_move_is_shown() {
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 5.0) else { return; };
+        assert!(dash(&mut sandbox));
+        sandbox.shown();
+        sandbox.wait(5);
+        assert!(!stage(&mut sandbox, 70, DASH));
+        sandbox.wait(22);
+        assert!(moves(&mut sandbox, -130545.44));
+        assert!(sandbox.wait(40).is_empty(), "Not a second time");
+        assert!(press(&mut sandbox, STRIKE));
+        assert_eq!(sandbox.shown(), ["end 161000 type 6", "play 161001 part 0"]);
+    }
+
+    #[test]
+    fn nothing_else_starts_before_the_game_moves_and_no_second_dash_before_the_answer() {
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        assert!(dash(&mut sandbox));
+        sandbox.shown();
+        sandbox.wait(5);
+        assert!(!dash(&mut sandbox), "Pressed twice");
+        assert!(!press(&mut sandbox, 20100));
+        // Not even one that the server plays.
+        assert!(!press(&mut sandbox, 130100));
+        assert_eq!(sandbox.shown(), ["S_CANNOT_START_SKILL 161000", "S_CANNOT_START_SKILL 20100", "S_CANNOT_START_SKILL 130100"]);
+        assert_eq!(sandbox.wait(38), ["C_START_TARGETED_SKILL 161000", TO_GAME]);
+        assert!(!dash(&mut sandbox));
+        assert_eq!(sandbox.shown(), ["S_CANNOT_START_SKILL 161000"]);
+        // An evade out of it works.
+        assert!(press(&mut sandbox, 20100));
+        assert_eq!(sandbox.shown(), ["end 161000 type 6", "play 20100 part 0"]);
+    }
+
+    #[test]
+    fn without_the_strike_the_server_says_where_it_ends() {
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        dashing(&mut sandbox);
+        assert_eq!(sandbox.wait(5), ["C_START_TARGETED_SKILL 161000"]);
+        assert!(!stage(&mut sandbox, 70, DASH));
+        assert!(!moves(&mut sandbox, -130545.44));
+        // The game says on the way where it is, and the server has to know.
+        let way = |skill: u32| json!({"skill":{"type":1,"id":skill},"stage":0,"loc":from(),"w":W});
+        assert!(sandbox.packet("C_NOTIFY_LOCATION_IN_DASH", 4, way(DASH), false).1.is_some());
+        assert!(sandbox.wait(1100).is_empty());
+        assert!(!end(&mut sandbox, 70, DASH, 39));
+        let loc = ended_at(&mut sandbox, 39);
+        assert!((loc.x + 130611.37).abs() < 0.1 && (loc.y + 113590.65).abs() < 0.1, "{loc:?}");
+        // Another class's dash, or one that the server plays, is not touched.
+        assert!(stage(&mut sandbox, 72, DASH));
+        assert!(moves(&mut sandbox, -130545.44));
+        assert!(sandbox.packet("C_NOTIFY_LOCATION_IN_DASH", 4, way(DASH), false).1.is_some());
+        assert!(end(&mut sandbox, 72, DASH, 39));
+    }
+
+    #[test]
+    fn a_server_that_dashes_somewhere_else_is_followed() {
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        dashing(&mut sandbox);
+        sandbox.wait(5);
+        assert!(!stage(&mut sandbox, 70, DASH));
+        assert!(moves(&mut sandbox, -130645.0));
+        // Once the strike is there, the server has the place from the game.
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        dashing(&mut sandbox);
+        press(&mut sandbox, STRIKE);
+        assert!(!stage(&mut sandbox, 70, DASH));
+        assert!(!moves(&mut sandbox, -130645.0));
+    }
+
+    #[test]
+    fn a_dash_that_the_server_does_not_take_is_undone() {
+        let back = "S_INSTANT_MOVE -130614 -113570 248";
+        // Refused as often as it was sent.
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        dashing(&mut sandbox);
+        sandbox.wait(10);
+        for _ in 0..3 {
+            assert!(sandbox.shown().is_empty());
+            assert!(!reject(&mut sandbox, DASH));
+        }
+        assert_eq!(sandbox.shown(), ["end 161000 type 99", back]);
+        assert!(dash(&mut sandbox), "It can be used again at once");
+
+        // The strike was already there. The answers to the dash don't count for it.
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        dashing(&mut sandbox);
+        sandbox.packet("C_START_SKILL", 7, json!({"skill":STRIKE,"loc":{"x":-130550,"y":-114000,"z":249},"w":W}), false);
+        sandbox.wait(55);
+        for _ in 0..3 { assert!(!reject(&mut sandbox, DASH)); }
+        for _ in 0..3 {
+            assert!(sandbox.shown().is_empty());
+            assert!(!reject(&mut sandbox, STRIKE));
+        }
+        assert_eq!(sandbox.shown(), ["end 161001 type 99", back]);
+
+        // No answer at all, and it comes much too late.
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        dashing(&mut sandbox);
+        let shown = sandbox.wait(2000);
+        assert_eq!(shown, ["C_START_TARGETED_SKILL 161000", "end 161000 type 99", back]);
+        assert!(stage(&mut sandbox, 70, DASH));
+        assert!(moves(&mut sandbox, -130545.44));
+        assert!(end(&mut sandbox, 70, DASH, 39));
+    }
+
+    #[test]
+    fn being_hit_and_falling_end_it_where_the_character_is() {
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        dashing(&mut sandbox);
+        sandbox.wait(5);
+        stage(&mut sandbox, 70, DASH);
+        let here = json!({"x":-130580,"y":-113800,"z":240});
+        assert!(sandbox.packet("C_PLAYER_LOCATION", 5, json!({"type":0,"loc":here,"dest":here,"w":W}), false).1.is_none());
+        assert!(sandbox.packet("C_PLAYER_LOCATION", 5, json!({"type":2,"loc":here,"dest":here,"w":W}), false).1.is_some());
+        let loc = ended_at(&mut sandbox, 33);
+        assert_eq!((loc.x, loc.y), (-130580.0, -113800.0));
+    }
+
+    #[test]
+    fn turned_off_or_without_a_place_everything_comes_from_the_server() {
+        let Some(mut sandbox) = warrior_sandbox(10101, 115, 50.0) else { return; };
+        let from_server = |sandbox: &mut Sandbox| {
+            assert!(sandbox.wait(60).is_empty());
+            assert!(stage(sandbox, 70, DASH));
+            assert!(moves(sandbox, -130545.44));
+            assert!(end(sandbox, 70, DASH, 39));
+            assert!(sandbox.shown().is_empty());
+        };
+        sandbox.actor.settings.change(crate::SKILLS_OFF, json!({"Warrior":[16]}), true).unwrap();
+        assert!(dash(&mut sandbox));
+        from_server(&mut sandbox);
+        sandbox.actor.settings.change(crate::SKILLS_OFF, json!({}), true).unwrap();
+        let nowhere = json!({"skill":DASH,"loc":from(),"w":W,"dest":{"x":0,"y":0,"z":0},"targets":[]});
+        assert!(sandbox.packet("C_START_TARGETED_SKILL", 7, nowhere, false).1.is_some());
+        from_server(&mut sandbox);
+        assert!(dash(&mut sandbox));
+        assert_eq!(sandbox.shown(), ["play 161000 part 0"]);
+    }
+}
+
+/// Evasive Roll and Death From Above, for every race: how long and how far, as in the original.
+#[test]
+fn warrior_evades_are_played_at_once() {
+    // The template, the attack speed bonus, and how long each takes at a speed of 1.
+    for (template, bonus, roll, above) in [(10101, 0, 839.0, 2066.0), (10201, 90, 839.0, 2100.0), (10801, 50, 837.0, 2066.0), (11001, 51, 839.0, 2033.0)] {
+        let Some(mut sandbox) = warrior_sandbox(template, bonus, 50.0) else { return; };
+        let speed = f64::from(120 + bonus) / 120.0;
+        for (id, length, distance) in [(20100, roll, 150.0), (100700, above, 0.0)] {
+            let context = format!("{id} of {template}");
+            assert!(sandbox.press(id), "{context}");
+            let shown = sandbox.received(STAGE.0, STAGE.1);
+            assert_eq!(skill(&shown).unwrap().id, id, "{context}");
+            let F::Float(played) = shown["speed"] else { panic!() };
+            assert!((f64::from(played) - speed).abs() < 0.001, "{context}: {played}");
+            let F::Vec3(dest) = shown["dest"] else { panic!() };
+            assert_eq!(dest.x, if distance > 0.0 { 500.0 + distance } else { 0.0 }, "{context}");
+            sandbox.wait(20);
+            assert!(sandbox.stage(80 + id, 0, id).1.is_none(), "{context}");
+            // It can't be stopped by another evade.
+            for other in [20100, 100700] { assert!(!sandbox.press(other), "{context}"); }
+            sandbox.shown();
+            let lasts = (length / speed).ceil() as u64;
+            assert!(sandbox.wait(lasts - 21).is_empty(), "{context}");
+            sandbox.wait_for_end(distance);
+            assert!(!sandbox.server_end(80 + id, id, 0), "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_warriors_roll_stops_where_the_game_says_and_needs_stamina() {
+    let Some(mut sandbox) = warrior_sandbox(10101, 90, 50.0) else { return; };
+    assert!(sandbox.press(20100));
+    sandbox.wait(20);
+    sandbox.stage(80, 0, 20100);
+    // Stopped by a wall.
+    let at = json!({"skill":{"type":1,"id":20100},"stage":0,"loc":{"x":540,"y":600,"z":700},"w":0});
+    assert!(sandbox.packet("C_NOTIFY_LOCATION_IN_ACTION", 4, at, false).1.is_some());
+    sandbox.wait(459);
+    sandbox.wait_for_end(40.0);
+    assert!(!sandbox.server_end(80, 20100, 0));
+
+    // Fell off an edge.
+    assert!(sandbox.press(20100));
+    sandbox.wait(20);
+    sandbox.stage(81, 0, 20100);
+    sandbox.shown();
+    let at = json!({"x":560,"y":600,"z":640});
+    sandbox.packet("C_PLAYER_LOCATION", 5, json!({"type":2,"loc":at,"dest":at,"w":0}), false);
+    let end = sandbox.received(END.0, END.1);
+    let F::Vec3(loc) = end["loc"] else { panic!() };
+    assert_eq!((loc.x, loc.z), (560.0, 640.0));
+    sandbox.server_end(81, 20100, 33);
+
+    // Refused by the server, the character is back where it was.
+    assert!(sandbox.press(20100));
+    sandbox.wait(55);
+    for _ in 0..3 { slash::reject(&mut sandbox, 20100); }
+    let end = sandbox.received(END.0, END.1);
+    let F::Vec3(loc) = end["loc"] else { panic!() };
+    assert_eq!((loc.x, end["type"].clone()), (500.0, F::Int32(99)));
+
+    // Without enough stamina the server decides.
+    sandbox.packet("S_PLAYER_CHANGE_STAMINA", 1, json!({"current":100,"max":1500}), false);
+    assert!(sandbox.press(20100));
+    assert!(sandbox.shown().is_empty());
 }

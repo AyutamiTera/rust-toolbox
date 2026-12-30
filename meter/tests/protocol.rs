@@ -1126,6 +1126,8 @@ fn location_matching_lfg_and_zone_resets_clear_fight_and_notifications() {
                 priority: 1,
                 message: true,
                 whisper: String::new(),
+                identity: None,
+                countdown: None,
             }],
         }],
     });

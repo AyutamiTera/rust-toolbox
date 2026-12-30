@@ -117,7 +117,8 @@ pub(super) fn played(rule: &Value) -> bool {
     let held = matches!(rule["type"].as_str(), Some("charging" | "holdInfinite"));
     let lockon = truthy(&rule["localLockon"])
         && matches!(rule["type"].as_str(), Some("lockon" | "lockonCast"));
-    (held || lockon || matches!(rule["type"].as_str(), None | Some("hold")))
+    let dash = truthy(&rule["localDash"]) && rule["type"] == "dash";
+    (held || lockon || dash || matches!(rule["type"].as_str(), None | Some("hold")))
         && (held || truthy(&rule["length"]))
         && !["forceClip", "onlyTarget", "onlyDefenceSuccess", "setEndpointStage", "sendEndpont", "forceDelay"]
             .iter()
@@ -219,6 +220,20 @@ impl Rules {
         merged.remove("race");
         merged.remove("level");
         match (book.job, skill / 10000, skill % 100) {
+            // Evasive Roll: the server always rolls the full distance, and the game says where it
+            // was stopped, as with the evades of the Priest below.
+            (WARRIOR, 2, 0) => {
+                merged.remove("forceClip");
+                merged.insert("localDest".into(), json!(true));
+            }
+            // Death From Above stays in its place.
+            (WARRIOR, 10, 0) => {
+                merged.remove("forceClip");
+            }
+            // The dash of Charging Slash: the game itself says where to, and the server agrees.
+            (WARRIOR, 16, 0) => {
+                merged.insert("localDash".into(), json!(true));
+            }
             (ARCHER, 3, _) => {
                 merged.insert("talents".into(), json!([COMBO_DRIVE]));
             }
@@ -300,6 +315,7 @@ impl Rules {
     }
 }
 
+const WARRIOR: u32 = 0;
 const ARCHER: u32 = 5;
 const PRIEST: u32 = 6;
 const MYSTIC: u32 = 7;

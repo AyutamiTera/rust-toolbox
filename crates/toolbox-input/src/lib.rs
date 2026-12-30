@@ -8,6 +8,8 @@ use std::{
     sync::{atomic::{AtomicBool, Ordering}, Arc, LazyLock, Mutex, Weak},
     time::{Duration, Instant},
 };
+#[cfg(any(windows, test))]
+mod held;
 mod repeat;
 #[cfg(windows)]
 mod windows;
@@ -367,6 +369,15 @@ pub fn parse_key(name: &str) -> Result<Key> {
     })
 }
 pub fn chord(binding: &Binding, gesture: Gesture, physical_modifiers: u8) -> Vec<Stroke> {
+    let states: &[bool] = match gesture {
+        Gesture::Tap => &[true, false],
+        Gesture::Down => &[true],
+        Gesture::Up => &[false],
+    };
+    wrapped(binding, states, physical_modifiers)
+}
+/// Bring the key into these states one after the other, inside the modifiers that are missing.
+fn wrapped(binding: &Binding, states: &[bool], physical_modifiers: u8) -> Vec<Stroke> {
     let mut strokes = vec![];
     let missing = binding.modifiers & !physical_modifiers;
     for (flag, code) in [(SHIFT, 16), (CTRL, 17), (ALT, 18)] {
@@ -381,26 +392,10 @@ pub fn chord(binding: &Binding, gesture: Gesture, physical_modifiers: u8) -> Vec
             });
         }
     }
-    match gesture {
-        Gesture::Tap => {
-            strokes.push(Stroke {
-                key: binding.key.clone(),
-                down: true,
-            });
-            strokes.push(Stroke {
-                key: binding.key.clone(),
-                down: false,
-            });
-        }
-        Gesture::Down => strokes.push(Stroke {
-            key: binding.key.clone(),
-            down: true,
-        }),
-        Gesture::Up => strokes.push(Stroke {
-            key: binding.key.clone(),
-            down: false,
-        }),
-    }
+    strokes.extend(states.iter().map(|&down| Stroke {
+        key: binding.key.clone(),
+        down,
+    }));
     for (flag, code) in [(ALT, 18), (CTRL, 17), (SHIFT, 16)] {
         if missing & flag != 0 {
             strokes.push(Stroke {

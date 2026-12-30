@@ -1399,6 +1399,8 @@ fn blank_action() -> Notify {
         priority: 5,
         message: false,
         whisper: String::new(),
+        identity: None,
+        countdown: None,
     }
 }
 fn new_rule() -> Rule {

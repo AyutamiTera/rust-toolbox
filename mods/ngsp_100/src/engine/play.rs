@@ -8,6 +8,11 @@ const NO_ANSWER: i32 = 99;
 /// How often a press is sent again, as the server may not be done with the skill before, and after how long.
 const RETRIES: (u32, u64) = (2, 25);
 const DELAYED_RETRIES: (u32, u64) = (8, 45);
+/// When the game is told to move for a dash. Not at once, as the skill that comes out of it must not
+/// get to the server before the last press of the dash (`retryBasedDashDelay` of the original).
+const DASH_DELAY: u64 = RETRIES.0 as u64 * RETRIES.1 - 10;
+/// How far away from there the server may send the character before that counts instead.
+const DASH_TOLERANCE: f64 = 85.0;
 /// Ends that the server decides on, not just the time.
 const SERVER_ENDS: [i64; 20] = [2, 9, 13, 16, 19, 23, 25, 26, 29, 30, 31, 32, 37, 43, 44, 52, 54, 55, 56, 57];
 /// With it a Berserker's charge is let go at once.
@@ -51,6 +56,19 @@ pub(super) struct Position {
     exact: bool,
 }
 
+/// A dash that was started here. How it ends is up to the skill after it, or to the server.
+struct Dash {
+    skill: u32,
+    /// Where the character still is if the server doesn't take it.
+    from: Position,
+    to: Vec3,
+    /// The game was told to move.
+    shown: bool,
+    /// The server plays it, too.
+    confirmed: bool,
+    until: u64,
+}
+
 #[derive(Clone)]
 pub(super) enum PlannedNext {
     NextPart(Cast),
@@ -91,6 +109,8 @@ pub(super) struct Play {
     stage_timer: Option<u64>,
     answer_timer: Option<u64>,
     retry_timer: Option<u64>,
+    dash_timer: Option<u64>,
+    dash: Option<Dash>,
     planned: Option<PlannedStage>,
     chained_active: bool,
     chained_pending: bool,
@@ -182,6 +202,14 @@ fn parts(rule: &Value) -> usize {
 fn is_held(rule: &Value) -> bool {
     matches!(rule["type"].as_str(), Some("charging" | "holdInfinite"))
 }
+/// Where the game wants to dash to, and at whom.
+fn dash_goal(name: &str, packet: &Packet) -> Option<(Vec3, u64)> {
+    let Some(F::Vec3(to)) = packet.get("dest").filter(|_| name == "C_START_TARGETED_SKILL") else { return None };
+    let known = [to.x, to.y, to.z].into_iter().all(f64::is_finite) && (to.x, to.y) != (0.0, 0.0);
+    let target = packet.get("targets").map(toolbox_plugin::game_model::value)
+        .and_then(|targets| targets[0]["gameId"].as_u64());
+    known.then_some((*to, target.unwrap_or(0)))
+}
 /// Whether the player can freely walk during this stage of the skill.
 /// Falls back to the last entry when a held overcharge stage extends past `isStageMovable`.
 fn stage_movable(rule: &Value, stage: usize) -> bool {
@@ -269,6 +297,10 @@ impl Ngsp {
 
     fn rule(&self, session: &mut Session, skill: SkillId) -> Option<Arc<Value>> {
         self.raw_rule(session, skill).filter(|rule| data::played(rule))
+    }
+
+    fn is_dash(&self, session: &mut Session, skill: SkillId) -> bool {
+        self.rule(session, skill).is_some_and(|rule| rule["type"] == "dash")
     }
 
     fn clear_brawler_queue(&self, play: &mut Play) {
@@ -679,6 +711,9 @@ impl Ngsp {
                 }
             }
         }
+        if !letting_go && session.play.dash_timer.is_some() {
+            return self.refuse(pressed, "the dash before it isn't shown yet", out);
+        }
         if !letting_go && self.left_to_server(job, pressed) {
             return self.leave(pressed, "turned off in the settings");
         }
@@ -939,6 +974,18 @@ impl Ngsp {
         if motion.stamina > 0.0 && self.library.stamina() < motion.stamina {
             return self.leave(target, "not enough stamina");
         }
+        let dash = if rule["type"] == "dash" {
+            // Until the server answered, its cooldown isn't known.
+            if session.play.dash.as_ref().is_some_and(|dash| !dash.confirmed && (self.clock)() <= dash.until) {
+                return self.refuse(pressed, "just used", out);
+            }
+            let Some(goal) = dash_goal(name, packet) else {
+                return self.leave(target, "it is unknown where to");
+            };
+            Some(goal)
+        } else {
+            None
+        };
 
         // From here on it is played.
         if is_fk {
@@ -1018,6 +1065,9 @@ impl Ngsp {
         };
         self.asked(session, target.id, wait + u64::from(retries) * pause, retries);
         self.begin(session, out, cast, job);
+        if let Some((to, towards)) = dash {
+            self.dash(session, target.id, at, to, towards);
+        }
         if matches!(name, "C_START_INSTANCE_SKILL" | "C_START_COMBO_INSTANT_SKILL") {
             let list = |key: &str| packet.get(key).map_or_else(|| json!([]), toolbox_plugin::game_model::value);
             out.push(("S_INSTANCE_ARROW", 4, json!({
@@ -1069,6 +1119,40 @@ impl Ngsp {
         if truthy(&rule["addAttackSpeed"]) {
             self.gain_speed(&mut session.play, &rule["addAttackSpeed"], job);
         }
+    }
+
+    /// Has the game move for the dash that was just started.
+    fn dash(self: &Arc<Self>, session: &mut Session, skill: u32, from: Position, mut to: Vec3, target: u64) {
+        // The game asks for a place above the ground. The target stands on it.
+        if let Some(z) = self.library.location(target).and_then(|loc| number(&loc["z"])).filter(|_| target != 0) {
+            to.z = z;
+        }
+        let until = (self.clock)() + 2 * self.timeout();
+        session.play.dash = Some(Dash { skill, from, to, shown: false, confirmed: false, until });
+        session.play.dash_timer = self.later(DASH_DELAY as f64, move |actor, session, out| {
+            session.play.dash_timer = None;
+            if let Some(dash) = session.play.dash.as_mut() {
+                dash.shown = true;
+            }
+            out.push(("S_INSTANT_DASH", 3, json!({
+                "gameId": actor.library.game_id(), "target": target, "unk": 0, "loc": to, "w": from.w
+            })));
+        });
+    }
+
+    /// The server moves the character for a dash.
+    pub(super) fn server_dash(&self, session: &mut Session, packet: &Packet) -> P {
+        let play = &mut session.play;
+        let Some(dash) = play.dash.take_if(|dash| dash.confirmed) else { return P::Pass };
+        if !dash.shown {
+            // With a very low ping the server is first.
+            self.cancel(&mut play.dash_timer);
+            return P::Pass;
+        }
+        let dashing = play.current.is_some_and(|now| now.local && now.skill.id == dash.skill);
+        let elsewhere = matches!(packet.get("loc"), Some(F::Vec3(loc))
+            if (loc.x - dash.to.x).hypot(loc.y - dash.to.y) >= DASH_TOLERANCE);
+        if dashing && elsewhere { P::Pass } else { P::Silenced }
     }
 
     fn let_go(self: &Arc<Self>, session: &mut Session, out: &mut Out, skill: SkillId, rule: &Value, at: Position, job: u32) {
@@ -1184,6 +1268,7 @@ impl Ngsp {
         self.cancel(&mut play.stage_timer);
         self.cancel(&mut play.answer_timer);
         self.cancel(&mut play.retry_timer);
+        self.cancel(&mut play.dash_timer);
         play.planned = None;
     }
 
@@ -1272,7 +1357,9 @@ impl Ngsp {
             animation = of_part(&rule["inPlace"]["animSeq"]);
         }
         let mut animation = animation.as_array().cloned().unwrap_or_default();
-        cast.distance = number(&of_part(&rule["distance"])).unwrap_or(0.0);
+        let dash = rule["type"] == "dash";
+        // Only the server knows how far a dash got.
+        cast.distance = if dash { 0.0 } else { number(&of_part(&rule["distance"])).unwrap_or(0.0) };
         if cast.slow < 1.0 && cast.distance != 0.0 && animation.is_empty() && !truthy(&rule["ignoreSlows"]) {
             if let Some(steps) = session.book.as_ref().and_then(|book| book.movement(cast.skill.id, part)) {
                 cast.distance *= cast.slow;
@@ -1299,6 +1386,8 @@ impl Ngsp {
         {
             let dest = brawler::move_position(at.loc, (cast.distance * cast.motion.distance) as f32, at.w);
             stage_packet["dest"] = json!(dest);
+        } else if dash {
+            stage_packet["dest"] = json!(at.loc);
         }
         out.push((STAGE.0, STAGE.1, stage_packet));
         if part == 0 {
@@ -1325,7 +1414,7 @@ impl Ngsp {
         let answered = session.play.confirmed
             && session.play.server.is_some_and(|(skill, stage)| skill / 100 == cast.skill.id / 100 && stage >= part as u64);
         let wait = self.timeout() as f64;
-        if is_held(&rule) && part == parts(&rule) {
+        if dash || (is_held(&rule) && part == parts(&rule)) {
             if !answered {
                 self.expect_answer(session, wait);
             }
@@ -1407,11 +1496,20 @@ impl Ngsp {
         if play.chained_active {
             (play.chained_active, play.chained_pending) = (false, false);
         }
+        // The server never took the dash, so for it the character didn't move.
+        let undone = play.dash
+            .take_if(|dash| now.local && reason == NO_ANSWER && !dash.confirmed && (self.clock)() <= dash.until);
+        if let Some(dash) = &undone {
+            play.position = Some(dash.from);
+        }
         if let Some(at) = play.position {
             out.push((END.0, END.1, json!({
                 "gameId": self.library.game_id(), "templateId": self.library.template_id(), "skill": now.skill,
                 "loc": at.loc, "w": at.w, "type": reason, "id": now.id
             })));
+            if undone.is_some_and(|dash| dash.shown) {
+                out.push(("S_INSTANT_MOVE", 3, json!({"gameId": self.library.game_id(), "loc": at.loc, "w": at.w})));
+            }
         }
         if now.local {
             let rejected = !play.confirmed && (reason == NO_ANSWER || reason == 2);
@@ -1477,6 +1575,9 @@ impl Ngsp {
             play.hidden.insert(id);
             // Its own press, or the last one of the same skill when the server chose another version.
             if stage == 0 {
+                if let Some(dash) = play.dash.as_mut().filter(|dash| dash.skill == skill.id) {
+                    dash.confirmed = true;
+                }
                 let answered = play.open.iter().position(|open| open.0 == skill.id)
                     .or_else(|| play.open.iter().rposition(|open| open.0 / 100 == skill.id / 100));
                 let answered = answered.map(|at| play.open.remove(at));
@@ -1541,6 +1642,8 @@ impl Ngsp {
 
     pub(super) fn server_end(self: &Arc<Self>, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
         let Some(id) = integer(packet, "id").map(|id| id as u32) else { return P::Pass };
+        let now = session.play.current.filter(|now| now.local);
+        let dash = now.is_some_and(|now| self.is_dash(session, now.skill));
         let play = &mut session.play;
         if play.ended == Some(id) {
             play.ended = None;
@@ -1556,7 +1659,7 @@ impl Ngsp {
                         .is_some_and(|now| now.local && now.id == fk.local_id)
                 })
                 && skill(packet).is_some_and(|s| base(s.id) == brawler::FLYING_KICK);
-            if (same && SERVER_ENDS.contains(&reason))
+            if (same && (dash || SERVER_ENDS.contains(&reason)))
                 || (fk_active && (reason == 0 || SERVER_ENDS.contains(&reason)))
             {
                 if reason != 0 {
@@ -1592,9 +1695,15 @@ impl Ngsp {
     /// The server didn't take a press.
     pub(super) fn rejected(self: &Arc<Self>, session: &mut Session, out: &mut Out, packet: &Packet) -> P {
         let Some(skill) = skill(packet) else { return P::Pass };
+        // The kind of the skill is missing in this packet.
+        let dash = self.is_dash(session, plain(skill.id));
         let play = &mut session.play;
         if play.casts.get(&base(skill.id)).is_none_or(|until| (self.clock)() > *until) {
             return P::Pass;
+        }
+        // An extra press of the dash says nothing about the strike that already came out of it.
+        if dash && play.current.is_some_and(|now| now.local && now.skill.id != skill.id) {
+            return P::Silenced;
         }
         if !play.confirmed && play.current.is_some_and(|now| now.local && base(now.skill.id) == base(skill.id)) {
             play.rejected += 1;
@@ -1656,7 +1765,11 @@ impl Ngsp {
     pub(super) fn hit(self: &Arc<Self>, session: &mut Session, out: &mut Out, reaction: &Packet) {
         let Some(skill) = skill(reaction) else { return };
         self.clear_brawler_queue(&mut session.play);
-        if session.play.current.is_some_and(|now| now.local) {
+        if let Some(now) = session.play.current.filter(|now| now.local) {
+            // Somewhere on the way, not where the dash started.
+            if self.is_dash(session, now.skill) {
+                self.at(session, reaction, false);
+            }
             self.end(session, out, 9, 0.0, None);
         }
         session.play.current = Some(Action {
@@ -1716,6 +1829,10 @@ impl Ngsp {
                 self.at(session, packet, true);
             }
             if kind == Some(2) {
+                // Fell off something on the way.
+                if rule.as_deref().is_some_and(|rule| truthy(&rule["localDest"]) || rule["type"] == "dash") {
+                    self.at(session, packet, true);
+                }
                 self.end(session, out, 33, 0.0, None);
             } else if rule.as_deref().is_some_and(|rule| truthy(&rule["distance"])) {
                 return P::Silenced;
@@ -1740,6 +1857,15 @@ impl Ngsp {
             }
         }
         P::Pass
+    }
+
+    /// Where the player is in a dash.
+    pub(super) fn moved_in_dash(&self, session: &mut Session, packet: &Packet) -> P {
+        if skill(packet).is_some_and(|skill| self.is_dash(session, skill)) {
+            self.moved_in_skill(session, packet)
+        } else {
+            P::Pass
+        }
     }
 
     pub(super) fn lockon_query(&self, session: &mut Session, out: &mut Out, packet: &Packet) -> P {

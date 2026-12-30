@@ -959,7 +959,7 @@ impl Engine {
                     duration: std::time::Duration::from_secs(3600),
                     interval: std::time::Duration::from_millis(REPEAT_MS + pause),
                     press: std::time::Duration::from_millis(if is_mouse(&target) { REPEAT_MS } else { 0 }),
-                    held: Some(key_code),
+                    held: Some(binding.clone()),
                     stop_on_cast: None,
                     pause: waits_for_chat.then(|| self.chat_box.flag()),
                     keep_alive: Some(Arc::new(move || {
@@ -1368,6 +1368,7 @@ mod tests {
         assert_eq!(repeats.len(), 1);
         let pause = repeats[0].pause.as_ref().expect("combat mode must pause on chat");
         assert!(pause.load(Ordering::Acquire), "chat is open after Enter");
+        assert_eq!(repeats[0].held, Some(Binding::parse("1").unwrap()));
         drop(repeats);
         press(&engine, &session, "enter");
         release(&engine, &session, "enter");

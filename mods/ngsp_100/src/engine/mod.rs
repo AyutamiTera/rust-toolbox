@@ -458,6 +458,7 @@ impl Ngsp {
             ("S_INSTANCE_ARROW", 4, true),
             ("S_CAN_LOCKON_TARGET", 3, true),
             ("S_INSTANT_MOVE", 3, true),
+            ("S_INSTANT_DASH", 3, true),
             ("S_CREATURE_LIFE", 3, true),
             ("S_CREST_MESSAGE", 2, true),
             ("S_EACH_SKILL_RESULT", 14, true),
@@ -466,6 +467,7 @@ impl Ngsp {
             ("S_ABNORMALITY_END", 1, true),
             ("C_PLAYER_LOCATION", 5, false),
             ("C_NOTIFY_LOCATION_IN_ACTION", 4, false),
+            ("C_NOTIFY_LOCATION_IN_DASH", 4, false),
             ("C_CANCEL_SKILL", 3, false),
             ("C_CAN_LOCKON_TARGET", 3, false),
         ] {
@@ -479,7 +481,7 @@ impl Ngsp {
                 move |dispatch, view, _, _| {
                     if let Some(hdr) = view.flat_header() {
                         match name {
-                            "S_INSTANT_MOVE" | "S_CREATURE_LIFE" | "S_INSTANCE_ARROW" => {
+                            "S_INSTANT_MOVE" | "S_INSTANT_DASH" | "S_CREATURE_LIFE" | "S_INSTANCE_ARROW" => {
                                 if !hdr.u64("gameId").is_some_and(|id| ngsp.library.is_me(id)) {
                                     return CowHookOutcome::Pass;
                                 }
@@ -533,7 +535,7 @@ impl Ngsp {
                     };
                     let me = |key: &str| integer(packet, key).is_some_and(|id| ngsp.library.is_me(id));
                     let mine = match name {
-                        "S_INSTANT_MOVE" | "S_CREATURE_LIFE" | "S_INSTANCE_ARROW" => me("gameId"),
+                        "S_INSTANT_MOVE" | "S_INSTANT_DASH" | "S_CREATURE_LIFE" | "S_INSTANCE_ARROW" => me("gameId"),
                         "S_EACH_SKILL_RESULT" | "S_ABNORMALITY_BEGIN" | "S_ABNORMALITY_REFRESH" | "S_ABNORMALITY_END" => me("target"),
                         _ => true,
                     };
@@ -548,6 +550,8 @@ impl Ngsp {
                             "S_CAN_LOCKON_TARGET" => return ngsp.server_lockon(session, packet),
                             "C_PLAYER_LOCATION" => return ngsp.moved(session, out, packet),
                             "C_NOTIFY_LOCATION_IN_ACTION" => return ngsp.moved_in_skill(session, packet),
+                            "C_NOTIFY_LOCATION_IN_DASH" => return ngsp.moved_in_dash(session, packet),
+                            "S_INSTANT_DASH" => return ngsp.server_dash(session, packet),
                             "C_CANCEL_SKILL" => return ngsp.canceled(session, out, packet),
                             "C_CAN_LOCKON_TARGET" => return ngsp.lockon_query(session, out, packet),
                             "S_INSTANT_MOVE" => ngsp.at(session, packet, true),

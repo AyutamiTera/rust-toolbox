@@ -21,7 +21,7 @@ pub struct RepeatRequest {
     pub press: Duration,
     /// The held key this belongs to. Only the key that was pressed last repeats; the one before
     /// it goes on once that is let go.
-    pub held: Option<u16>,
+    pub held: Option<Binding>,
     pub stop_on_cast: Option<(u32, Arc<AtomicU32>)>,
     pub keep_alive: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Temporarily suppress taps without retiring a still-held repeater.
@@ -40,8 +40,10 @@ struct Job {
     request: RepeatRequest,
     next: Instant,
     end: Instant,
-    /// Pressed and not released yet.
-    down: bool,
+    /// The state that the first half of a tap left the key in, until the second half is sent.
+    half: Option<bool>,
+    /// At least one tap was sent.
+    used: bool,
 }
 enum Command {
     Add(Job),
@@ -53,15 +55,51 @@ pub struct Worker {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 type SendTap = Arc<dyn Fn(&Binding, Gesture) -> Result<bool> + Send + Sync>;
+/// Sends the taps of held keys. The game gets the real key too, so they have to fit to it.
+pub trait HeldKeys: Send + Sync {
+    /// Whether the player does something that taps would disturb. They go on after it.
+    fn paused(&self, held: &Binding, target: &Binding) -> bool;
+    fn tap(&self, binding: &Binding) -> Result<()>;
+    /// The first half of a tap that lasts, and the state it left the key in. None if not sent.
+    fn begin(&self, binding: &Binding) -> Result<Option<bool>>;
+    /// The second half. Afterwards the game has the key as the player has it.
+    fn finish(&self, binding: &Binding, sent: bool) -> Result<()>;
+    /// After the last tap.
+    fn end(&self, binding: &Binding) -> Result<()>;
+}
+/// For a sender that knows nothing about real keys.
+struct Plain(SendTap);
+impl HeldKeys for Plain {
+    fn paused(&self, _: &Binding, _: &Binding) -> bool {
+        false
+    }
+    fn tap(&self, binding: &Binding) -> Result<()> {
+        (self.0)(binding, Gesture::Tap).map(drop)
+    }
+    fn begin(&self, binding: &Binding) -> Result<Option<bool>> {
+        Ok((self.0)(binding, Gesture::Down)?.then_some(true))
+    }
+    fn finish(&self, binding: &Binding, _: bool) -> Result<()> {
+        (self.0)(binding, Gesture::Up).map(drop)
+    }
+    fn end(&self, _: &Binding) -> Result<()> {
+        Ok(())
+    }
+}
 impl Worker {
+    // Not used by everyone who includes this file.
+    #[allow(dead_code)]
     pub fn new(send: SendTap) -> Result<Self> {
+        Self::with_held(send.clone(), Arc::new(Plain(send)))
+    }
+    pub fn with_held(send: SendTap, keys: Arc<dyn HeldKeys>) -> Result<Self> {
         let (sender, receiver) = bounded(64);
         let closed = Arc::new(AtomicBool::new(false));
         let stopped = closed.clone();
         let thread = thread::Builder::new()
             .name("macro-repeat-input".into())
             .stack_size(256 * 1024)
-            .spawn(move || run(receiver, stopped, send))?;
+            .spawn(move || run(receiver, stopped, send, keys))?;
         Ok(Self {
             sender,
             closed,
@@ -86,7 +124,8 @@ impl Worker {
                 request,
                 next: now,
                 end,
-                down: false,
+                half: None,
+                used: false,
             }))
             .map_err(|_| anyhow::anyhow!("Native repeat queue is full or closed"))
     }
@@ -103,7 +142,24 @@ impl Drop for Worker {
         self.close();
     }
 }
-fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap) {
+impl Job {
+    /// Complete a tap that is only half sent.
+    fn finish(&mut self, send: &SendTap, keys: &dyn HeldKeys) {
+        if let Some(sent) = self.half.take() {
+            let _ = match self.request.held {
+                Some(_) => keys.finish(&self.request.binding, sent),
+                None => send(&self.request.binding, Gesture::Up).map(drop),
+            };
+        }
+    }
+    fn end(&mut self, send: &SendTap, keys: &dyn HeldKeys) {
+        self.finish(send, keys);
+        if self.used && self.request.held.is_some() {
+            let _ = keys.end(&self.request.binding);
+        }
+    }
+}
+fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap, keys: Arc<dyn HeldKeys>) {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{
@@ -113,12 +169,12 @@ fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap) {
     }
     let mut jobs: Vec<Job> = Vec::new();
     let mut precision = None;
-    while !closed.load(Ordering::Acquire) {
+    'open: while !closed.load(Ordering::Acquire) {
         let now = Instant::now();
         jobs.retain_mut(|job| {
             let goes_on = now < job.end && job.request.allowed();
-            if !goes_on && std::mem::take(&mut job.down) {
-                let _ = send(&job.request.binding, Gesture::Up);
+            if !goes_on {
+                job.end(&send, &*keys);
             }
             goes_on
         });
@@ -130,33 +186,42 @@ fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap) {
         }
         for (index, job) in jobs.iter_mut().enumerate() {
             if closed.load(Ordering::Acquire) {
-                return;
+                break 'open;
             }
             if now < job.next {
                 continue;
             }
-            let waits_its_turn = job.request.held.is_some() && newest != Some(index);
             // Re-check at delivery; no synthetic catch-up burst after a late wake.
-            if !job.down && (waits_its_turn || !job.request.allowed() || job.request.pause.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))) {
+            let waits = || {
+                !job.request.allowed()
+                    || job.request.pause.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                    || job.request.held.as_ref().is_some_and(|held| newest != Some(index) || keys.paused(held, &job.request.binding))
+            };
+            if job.half.is_none() && waits() {
                 job.next = now.checked_add(job.request.interval).unwrap_or(job.end);
                 continue;
             }
             // A turn of the mouse wheel has no release.
             let lasts = !job.request.press.is_zero() && job.request.binding.key.code < 256;
-            let gesture = match (job.down, lasts) {
-                (true, _) => Gesture::Up,
-                (false, true) => Gesture::Down,
-                (false, false) => Gesture::Tap,
+            job.used = true;
+            let binding = &job.request.binding;
+            let sent = match (&job.request.held, job.half) {
+                (Some(_), Some(sent)) => keys.finish(binding, sent).map(|()| None),
+                (Some(_), None) if lasts => keys.begin(binding),
+                (Some(_), None) => keys.tap(binding).map(|()| None),
+                (None, Some(_)) => send(binding, Gesture::Up).map(|_| None),
+                (None, None) if lasts => send(binding, Gesture::Down).map(|sent| sent.then_some(true)),
+                (None, None) => send(binding, Gesture::Tap).map(|_| None),
             };
-            match send(&job.request.binding, gesture) {
-                Ok(sent) => job.down = sent && gesture == Gesture::Down,
+            match sent {
+                Ok(half) => job.half = half,
                 Err(error) => {
                     (job.request.on_error)(format!("Native repeat input: {error:#}"));
                     job.end = now;
                 }
             }
             job.next = Instant::now()
-                .checked_add(if job.down { job.request.press } else { job.request.interval })
+                .checked_add(if job.half.is_some() { job.request.press } else { job.request.interval })
                 .unwrap_or(job.end);
         }
         let wait = jobs
@@ -177,10 +242,11 @@ fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap) {
             Ok(Command::Add(job)) => {
                 // Pressed again before the end of the first press was noticed.
                 if job.request.held.is_some() {
+                    let code = |job: &Job| job.request.held.as_ref().map(|held| held.key.code);
                     jobs.retain_mut(|old| {
-                        let same = old.request.held == job.request.held;
-                        if same && std::mem::take(&mut old.down) {
-                            let _ = send(&old.request.binding, Gesture::Up);
+                        let same = code(old) == code(&job);
+                        if same {
+                            old.finish(&send, &*keys);
                         }
                         !same
                     });
@@ -194,6 +260,10 @@ fn run(receiver: Receiver<Command>, closed: Arc<AtomicBool>, send: SendTap) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
+    }
+    // Other keys are released by the session, but it leaves a key alone that is really held.
+    for job in jobs.iter_mut().filter(|job| job.request.held.is_some()) {
+        job.end(&send, &*keys);
     }
 }
 /// Process-local timer request, balanced and held only during active repeats.
@@ -406,7 +476,7 @@ mod tests {
         let held = Arc::new(AtomicBool::new(true));
         let check = held.clone();
         worker.start(RepeatRequest {
-            held: Some(binding.key.code),
+            held: Some(binding.clone()),
             binding,
             duration: Duration::from_secs(10),
             interval: Duration::from_millis(2),

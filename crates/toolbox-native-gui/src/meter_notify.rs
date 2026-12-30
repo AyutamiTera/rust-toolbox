@@ -284,13 +284,23 @@ impl Popup {
             if !notification.is_shown() {
                 continue;
             }
-            if let Some(existing) = self.items.iter_mut().find(|(_, item, _)| {
+            let same_alert = |item: &Notify| notification.identity.is_some() && item.identity == notification.identity;
+            let same_look = |item: &Notify| {
                 let text = line(&notification);
-                // Without a text, the picture tells them apart.
-                line(item) == text
+                // Two timers that show the same second are still two alerts.
+                !item.shows_countdown()
+                    && !notification.shows_countdown()
+                    && line(item) == text
                     && item.whisper == notification.whisper
+                    // Without a text, the picture tells them apart.
                     && (!text.is_empty() || item.icon == notification.icon)
-            }) {
+            };
+            let existing = self
+                .items
+                .iter()
+                .position(|(_, item, _)| same_alert(item))
+                .or_else(|| self.items.iter().position(|(_, item, _)| same_look(item)));
+            if let Some(existing) = existing.and_then(|index| self.items.get_mut(index)) {
                 existing.1 = notification;
                 existing.2 = now;
             } else {
@@ -302,6 +312,16 @@ impl Popup {
         while self.items.len() > 6 {
             self.items.pop_front();
         }
+    }
+    /// Lets the times on the alerts run. Says whether another text is on the screen now.
+    fn count_down(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for (_, item, _) in self.items.iter_mut().filter(|(_, item, _)| item.countdown.is_some()) {
+            let before = line(item).to_owned();
+            item.count_down(now);
+            changed |= line(item) != before;
+        }
+        changed
     }
     pub fn show(
         controller: Arc<Mutex<Controller>>,
@@ -380,6 +400,8 @@ impl Popup {
                 priority: 0,
                 message: true,
                 whisper: String::new(),
+                identity: None,
+                countdown: None,
             }, Notify {
                 title: String::new(),
                 body: String::new(),
@@ -389,6 +411,8 @@ impl Popup {
                 priority: 0,
                 message: true,
                 whisper: String::new(),
+                identity: None,
+                countdown: None,
             }, Notify {
                 title: "Whisper: Player".into(),
                 body: String::new(),
@@ -398,6 +422,8 @@ impl Popup {
                 priority: 0,
                 message: true,
                 whisper: "Hey, do you want to run Harrowhold with us tonight?".into(),
+                identity: None,
+                countdown: None,
             }],
             false,
             cx,
@@ -482,6 +508,7 @@ impl Popup {
                             .await;
                         if view
                             .update_in(cx, |popup, window, cx| {
+                                let counted = popup.count_down(Instant::now());
                                 let scale = popup_scale(&popup.preferences);
                                 let placed = popup.geometry.tick(
                                     window,
@@ -498,7 +525,7 @@ impl Popup {
                                 if placed.user_moved {
                                     popup.remember_place(window);
                                 }
-                                if placed.changed {
+                                if placed.changed || counted {
                                     cx.notify();
                                 }
                                 popup.flush_geometry();
@@ -510,7 +537,7 @@ impl Popup {
                                     popup.flush_geometry();
                                     window.remove_window();
                                 } else if popup.items.len() != shown {
-                                    // Nothing else on it moves, so it is not drawn again over the game.
+                                    // Nothing but the times on it changes, so it is not drawn again over the game.
                                     cx.notify();
                                 }
                             })
@@ -747,6 +774,8 @@ pub fn test_alert() -> Notify {
         priority: 0,
         message: true,
         whisper: String::new(),
+        identity: None,
+        countdown: None,
     }
 }
 fn play(sound: Sound, resources: PathBuf, preferences: Preferences) -> anyhow::Result<()> {
@@ -1004,6 +1033,100 @@ mod tests {
         Arc::make_mut(&mut preferences).advanced.popup_notification.scale = 1.5;
         assert_eq!(polls(&preferences), 1);
         assert_eq!(app.read(|cx| popup.read(cx).preferences.advanced.popup_notification.scale), 1.5);
+        drop(popup);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// An alert the way the meter sends it, `ms` before the time in its text is over.
+    #[cfg(feature = "ui-verify")]
+    fn timed(target: u64, ms: u64) -> Notify {
+        use toolbox_native::shinra::events::{Countdown, Identity};
+        let now = Instant::now();
+        let mut alert = test_alert();
+        alert.duration = 60_000;
+        alert.identity = Some(Identity { rule: 1, action: 0, target, id: 5 });
+        alert.countdown = Some(Countdown {
+            title: "Buff {time_left}".into(),
+            body: String::new(),
+            ends: now + Duration::from_millis(ms),
+        });
+        alert.count_down(now);
+        alert
+    }
+    #[cfg(feature = "ui-verify")]
+    #[test]
+    fn a_timer_stays_on_one_card_and_is_drawn_once_a_second() {
+        let root = std::env::temp_dir().join(format!("toolbox-alert-timer-{}", std::process::id()));
+        toolbox_native::profile::init_demo(&root).unwrap();
+        let controller = Arc::new(Mutex::new(Controller::open(&root).unwrap()));
+        let app = gpui::TestAppContext::single();
+        let batch = vec![timed(2, 3_600_900), test_alert(), timed(3, 3_600_900)];
+        let popup = app.update(|cx| {
+            Popup::open_visible(controller, 0, &Preferences::default(), batch, false, cx).unwrap().entity(cx).unwrap()
+        });
+        let lines = || app.read(|cx| popup.read(cx).items.iter().map(|(_, item, _)| line(item).to_owned()).collect::<Vec<_>>());
+        // The same second on two players' cards does not make them one.
+        assert_eq!(lines(), ["Buff 01:00:00", "Test alert", "Buff 01:00:00"]);
+        let before = app.read(|cx| popup.read(cx).items[0].2);
+        let ids = || app.read(|cx| popup.read(cx).items.iter().map(|(id, ..)| *id).collect::<Vec<_>>());
+        let order = ids();
+        let next = timed(2, 1_800_900);
+        app.update(|cx| popup.update(cx, |popup, _| popup.push_batch(vec![next, test_alert()])));
+        assert_eq!(lines(), ["Buff 00:30:00", "Test alert", "Buff 01:00:00"]);
+        assert_eq!(ids(), order);
+        assert!(app.read(|cx| popup.read(cx).items[0].2) > before, "It is shown for its whole time again");
+
+        // Without a time in them, alerts and whispers are told apart by what they say.
+        let whisper = |text: &str| {
+            let mut alert = test_alert();
+            alert.title = "Whisper: Player".into();
+            alert.whisper = text.into();
+            alert
+        };
+        app.update(|cx| popup.update(cx, |popup, _| popup.push_batch(vec![whisper("hi"), whisper("hello"), whisper("hi")])));
+        assert_eq!(lines()[3..], ["Whisper: Player", "Whisper: Player"]);
+        // So are those with a time that is not on the screen.
+        let hidden = |target| {
+            let mut alert = timed(target, 3_600_900);
+            let countdown = alert.countdown.as_mut().unwrap();
+            countdown.body = std::mem::replace(&mut countdown.title, "Food".into());
+            alert.count_down(Instant::now());
+            alert
+        };
+        app.update(|cx| popup.update(cx, |popup, _| popup.push_batch(vec![hidden(4), hidden(5)])));
+        assert_eq!(lines()[5..], ["Food"]);
+
+        // Driven by the clock of the popup itself.
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = drawn.clone();
+        app.update(|cx| cx.observe(&popup, move |_, _| count.set(count.get() + 1)).detach());
+        let ticks = |times| {
+            for _ in 0..times {
+                app.executor().advance_clock(Duration::from_millis(100));
+                app.run_until_parked();
+            }
+            drawn.take()
+        };
+        ticks(3);
+        let sooner = |ms| {
+            app.update(|cx| popup.update(cx, |popup, _| {
+                // Far from the next second, so that a slow machine does not get there by itself.
+                let ends = Instant::now() + Duration::from_millis(ms);
+                popup.items[0].1.countdown.as_mut().unwrap().ends = ends;
+                popup.items[2].1.countdown.as_mut().unwrap().ends = ends;
+            }));
+        };
+        sooner(60_950);
+        assert_eq!(ticks(1), 1);
+        assert_eq!(lines()[..3], ["Buff 00:01:00", "Test alert", "Buff 00:01:00"]);
+        assert_eq!(ticks(3), 0);
+        sooner(59_950);
+        assert_eq!(ticks(1), 1);
+        assert_eq!(lines()[0], "Buff 00:00:59");
+        sooner(0);
+        assert_eq!(ticks(1), 1);
+        assert_eq!(lines()[0], "Buff 0");
+        assert_eq!(ticks(5), 0);
         drop(popup);
         drop(app);
         std::fs::remove_dir_all(root).unwrap();

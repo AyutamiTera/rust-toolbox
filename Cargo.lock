@@ -6073,7 +6073,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-macro-maker"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6089,7 +6089,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-ngsp-100"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "anyhow",
  "chrono",

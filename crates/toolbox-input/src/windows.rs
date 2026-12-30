@@ -89,10 +89,11 @@ fn focus(pid: u32) -> bool {
     pid != 0 && foreground == pid
 }
 fn deliver(shared: &Shared, code: u16, down: bool) {
+    // Also while closing: the last tap of a held key is compared with this.
+    let prev_down = shared.physical.set(code, down);
     if shared.closed.load(Ordering::Acquire) {
         return;
     }
-    let prev_down = shared.physical.set(code, down);
     let repeat = prev_down && down;
     let modifiers = shared.physical.modifiers();
     let focused = focus(shared.pid);
@@ -356,6 +357,36 @@ impl Shared {
         Ok(true)
     }
 }
+impl super::held::Keyboard for Shared {
+    fn exclusive(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.delivery.lock().unwrap()
+    }
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+    fn focused(&self) -> bool {
+        focus(self.pid)
+    }
+    fn physical(&self, code: u16) -> bool {
+        // With swapped mouse buttons a sent one arrives as the other, so it is never the held one.
+        self.physical.get(code) && !(matches!(code, 1 | 2) && unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0)
+    }
+    fn modifiers(&self) -> u8 {
+        self.physical.modifiers()
+    }
+    fn emit(&self, strokes: &[Stroke]) -> Result<()> {
+        Shared::emit(self, strokes)
+    }
+    fn owns(&self, code: u16) -> bool {
+        self.owned.lock().unwrap().contains_key(&code)
+    }
+    fn disown(&self, code: u16) {
+        self.owned.lock().unwrap().remove(&code);
+    }
+    fn release_owned(&self) {
+        self.release_locked();
+    }
+}
 impl Session for SessionImpl {
     fn poll(&self) -> Vec<Event> {
         if !self.focused() {
@@ -488,9 +519,10 @@ pub(super) fn open(pid: u32, wake: WakeSlot) -> Result<Arc<dyn Session>> {
         }
     };
     let send = shared.clone();
-    let repeats = match super::repeat::Worker::new(Arc::new(move |binding, gesture| {
-        send.send(binding, gesture)
-    })) {
+    let repeats = match super::repeat::Worker::with_held(
+        Arc::new(move |binding, gesture| send.send(binding, gesture)),
+        shared.clone(),
+    ) {
         Ok(repeats) => repeats,
         Err(error) => {
             shared.closed.store(true, Ordering::Release);

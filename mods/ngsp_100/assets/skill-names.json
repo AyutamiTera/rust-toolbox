@@ -282,11 +282,13 @@
   },
   "Warrior": {
     "1": "Combo Attack",
+    "2": "Evasive Roll",
     "3": "Torrent of Blows",
     "4": "Rain of Blows",
     "5": "Battle Cry",
     "8": "Assault Stance",
     "9": "Defensive Stance",
+    "10": "Death From Above",
     "11": "Poison Blade",
     "12": "Leaping Strike",
     "16": "Charging Slash",
