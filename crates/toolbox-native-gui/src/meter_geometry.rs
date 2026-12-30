@@ -3,8 +3,8 @@
 use crate::overlay_geometry::{Anchor, Rect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
-    Foundation::{HWND, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
     UI::WindowsAndMessaging::*,
 };
 #[derive(Default)]
@@ -14,6 +14,12 @@ pub struct Geometry {
     moving: bool,
     queued: Option<Rect>,
     save_user_position: bool,
+    /// For alerts: the side of the picture, which stays in place while the text next to it changes.
+    picture: Option<f32>,
+    /// Whether the text goes left of that picture.
+    pub text_left: bool,
+    /// How wide the window was when it opened. It can be a little off until it is placed.
+    opened: f32,
 }
 pub struct Update {
     pub user_moved: bool,
@@ -95,6 +101,25 @@ fn set_size(hwnd: HWND, width: i32, height: i32) {
     rect.height += height - (client.bottom - client.top);
     set_rect(hwnd, rect);
 }
+#[cfg(feature = "ui-verify")]
+pub fn put(window: &gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, executor: &gpui::ForegroundExecutor) {
+    let Some(hwnd) = handle(window) else {
+        return;
+    };
+    let pixels = |value: gpui::Pixels| (f32::from(value) * window.scale_factor()).round() as i32;
+    let mut outer: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(hwnd, &mut outer) } == 0 {
+        return;
+    }
+    let now = window.bounds().origin;
+    let rect = Rect {
+        x: pixels(bounds.origin.x) + outer.left - pixels(now.x),
+        y: pixels(bounds.origin.y) + outer.top - pixels(now.y),
+        width: pixels(bounds.size.width),
+        height: pixels(bounds.size.height),
+    };
+    queue_rect(hwnd, rect, executor);
+}
 /// Puts a new window exactly at its saved place. GPUI leaves room for a title bar that
 /// these windows do not have, so they open a few pixels off and would creep on every save.
 pub fn settle(
@@ -122,6 +147,21 @@ pub fn settle(
     queue_rect(hwnd, rect, executor);
 }
 impl Geometry {
+    pub fn around_picture(side: f32, text_left: bool, opened: f32) -> Self {
+        Self { picture: Some(side), text_left, opened, ..Default::default() }
+    }
+    pub fn set_picture(&mut self, side: f32) {
+        self.picture = Some(side);
+    }
+    /// Where the picture is, counted like the place of the window. The size GPUI has for the
+    /// bounds can leave out a frame, so only their left edge is used.
+    pub fn picture_x(&self, window: &gpui::Window) -> f32 {
+        let left = f32::from(window.bounds().left());
+        match self.picture {
+            Some(side) if self.text_left => left + f32::from(window.viewport_size().width) - side,
+            _ => left,
+        }
+    }
     #[cfg(feature = "ui-verify")]
     pub fn review_at_edge(
         &mut self,
@@ -220,8 +260,28 @@ impl Geometry {
             if user_moved {
                 self.save_user_position = true;
             }
+            let dpi = window.scale_factor();
+            let picture = self.picture.map(|side| {
+                let side = (side * dpi).round() as i32;
+                // Windows can keep a frame around what is drawn.
+                let mut corner = POINT { x: 0, y: 0 };
+                ClientToScreen(hwnd, &mut corner);
+                let inner = match self.anchor {
+                    None => (self.opened * dpi).round() as i32,
+                    Some(_) => client.right - client.left,
+                };
+                let x = if self.text_left { corner.x + inner - side } else { corner.x };
+                let frame = (actual.width - (client.right - client.left)).max(0);
+                Rect { x: x - (corner.x - actual.x), width: side + frame, ..actual }
+            });
             if self.anchor.is_none() || user_moved {
-                self.monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) as isize;
+                self.monitor = match picture {
+                    None => MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                    Some(at) => MonitorFromPoint(
+                        POINT { x: at.x + at.width / 2, y: at.y + at.height / 2 },
+                        MONITOR_DEFAULTTONEAREST,
+                    ),
+                } as isize;
             }
             let mut info: MONITORINFO = std::mem::zeroed();
             info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
@@ -233,17 +293,24 @@ impl Geometry {
                 self.anchor = None;
             }
             let work = read_rect(info.rcWork);
-            let dpi = window.scale_factor();
             if self.anchor.is_none() || user_moved {
-                self.anchor = Some(Anchor::new(
-                    actual,
-                    work,
-                    if snap {
-                        (40. * scale.max(0.5) * dpi).round() as i32
-                    } else {
-                        0
-                    },
-                ));
+                let anchor = match picture {
+                    Some(picture) => Anchor::at_picture(picture, work),
+                    None => Anchor::new(
+                        actual,
+                        work,
+                        if snap {
+                            (40. * scale.max(0.5) * dpi).round() as i32
+                        } else {
+                            0
+                        },
+                    ),
+                };
+                if picture.is_some() && anchor.grows_left() != self.text_left {
+                    self.text_left = anchor.grows_left();
+                    update.changed = true;
+                }
+                self.anchor = Some(anchor);
             }
             let anchor = self.anchor.as_mut().unwrap();
             anchor.work = work;

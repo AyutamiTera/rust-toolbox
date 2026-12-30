@@ -557,7 +557,7 @@ impl Editor {
             .rounded(px(9.))
             .bg(theme::alpha(0x000000, 0.25))
             .border_1()
-            .border_color(theme::alpha(theme::ACCENT, 0.35))
+            .border_color(theme::alpha(theme::accent(), 0.35))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -605,7 +605,7 @@ impl Editor {
             .items_center()
             .gap(px(10.))
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme::alpha(theme::ACCENT, 0.16)))
+            .when(selected, |row| row.bg(theme::alpha(theme::accent(), 0.16)))
             .when(!selected, |row| row.hover(|style| style.bg(theme::alpha(0xffffff, 0.05))))
             .child(tile(&summary.icon, &rule.trigger, 32.).when(!rule.active, |tile| tile.opacity(0.45)))
             .child(
@@ -697,7 +697,7 @@ impl Editor {
                 let open = self.picker == Some(Picker::Skill);
                 chosen = chosen.child(
                     button(theme::accent_button, "pick-skill".into())
-                        .child(theme::glyph("search", 13., theme::ACCENT))
+                        .child(theme::glyph("search", 13., theme::accent()))
                         .child("Choose a skill")
                         .on_click(cx.listener(|view, _, window, cx| view.open_picker(Picker::Skill, window, cx))),
                 );
@@ -769,7 +769,7 @@ impl Editor {
         }
         chips = chips.child(
             button(theme::accent_button, "pick-buff".into())
-                .child(theme::glyph("plus", 13., theme::ACCENT))
+                .child(theme::glyph("plus", 13., theme::accent()))
                 .child(if chosen.is_empty() && rule.types.is_empty() { "Choose a buff" } else { "Add" })
                 .on_click(cx.listener(|view, _, window, cx| view.open_picker(Picker::Buff, window, cx))),
         );
@@ -1208,7 +1208,7 @@ impl Editor {
                 classes = classes.child(
                     button(|id, s| theme::segment(id, quiet, s), format!("quiet:{name}"))
                         .border_1()
-                        .border_color(theme::alpha(if quiet { theme::ACCENT } else { 0xffffff }, if quiet { 0.6 } else { 0.12 }))
+                        .border_color(theme::alpha(if quiet { theme::accent() } else { 0xffffff }, if quiet { 0.6 } else { 0.12 }))
                         .child(name)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.change(cx, |rule| {
@@ -1234,7 +1234,7 @@ impl Editor {
         }
         places = places.child(
             button(theme::accent_button, "pick-place".into())
-                .child(theme::glyph("plus", 13., theme::ACCENT))
+                .child(theme::glyph("plus", 13., theme::accent()))
                 .child("Add a dungeon or boss")
                 .on_click(cx.listener(|view, _, window, cx| view.open_picker(Picker::Place, window, cx))),
         );
@@ -1352,7 +1352,7 @@ impl Editor {
             .when(picked, |bar| {
                 bar.child(
                     button(theme::primary_button, "try".into())
-                        .child(theme::glyph("play", 13., theme::ON_ACCENT))
+                        .child(theme::glyph("play", 13., theme::on_accent()))
                         .child("Try it")
                         .on_click(cx.listener(|view, _, _, cx| view.try_it(cx))),
                 )
@@ -1491,11 +1491,11 @@ fn tile(icon: &str, trigger: &Trigger, pixels: f32) -> Div {
         .size(px(pixels))
         .flex_shrink_0()
         .rounded_full()
-        .bg(theme::alpha(theme::ACCENT, 0.16))
+        .bg(theme::alpha(theme::accent(), 0.16))
         .flex()
         .items_center()
         .justify_center()
-        .child(theme::glyph(glyph, pixels * 0.5, theme::ACCENT))
+        .child(theme::glyph(glyph, pixels * 0.5, theme::accent()))
 }
 fn chip(id: &str, name: &str, icon: &str, note: Option<String>) -> Div {
     let id = id.to_owned();
@@ -1527,7 +1527,7 @@ fn result<K>(id: &str, entry: &Entry<K>) -> Stateful<Div> {
         .items_center()
         .gap(px(10.))
         .cursor_pointer()
-        .hover(|style| style.bg(theme::alpha(theme::ACCENT, 0.14)))
+        .hover(|style| style.bg(theme::alpha(theme::accent(), 0.14)))
         .when(!entry.icon.is_empty(), |row| row.child(skill_image(&entry.icon, 28.)))
         .child(
             div()
@@ -1662,7 +1662,7 @@ impl Render for Editor {
                                     )
                                     .child(
                                         button(theme::accent_button, "add".into())
-                                            .child(theme::glyph("plus", 13., theme::ACCENT))
+                                            .child(theme::glyph("plus", 13., theme::accent()))
                                             .child("New alert")
                                             .on_click(cx.listener(|view, _, _, cx| {
                                                 view.add(new_rule(), view.rules.rules.len(), cx)

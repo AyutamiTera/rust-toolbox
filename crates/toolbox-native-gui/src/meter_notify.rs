@@ -33,8 +33,14 @@ pub struct Popup {
     _bounds: gpui::Subscription,
     geometry: crate::meter_geometry::Geometry,
 }
-/// The height of one notification.
+/// The height of one notification, and of the picture on it.
 const CARD: f32 = 50.;
+const PICTURE: f32 = 46.;
+/// Longer texts end in dots, and longer whispers take a second line.
+const LONGEST_TEXT: f32 = 340.;
+const LONGEST_WHISPER: f32 = 220.;
+/// Between the picture and its text.
+const GAP: f32 = 7.;
 /// The one line of a notification. The second line of an alert file only stands in
 /// for a missing first one.
 fn line(notification: &Notify) -> &str {
@@ -47,7 +53,7 @@ fn picture(name: &str, shape: IconShape, side: f32) -> gpui::Div {
     const EDGE: u32 = 0xffe6eaf0;
     let line = (side / 24.).max(1.5);
     let file = gpui::SharedString::from(format!("shinra/icons/{name}.png"));
-    let empty = || icon("Svg.Events", side * 0.5, 0xff000000 | theme::ACCENT);
+    let empty = || icon("Svg.Events", side * 0.5, 0xff000000 | theme::accent());
     let tile = div().relative().flex_shrink_0().size(px(side));
     let corner = match shape {
         IconShape::Square => px(side / 12.),
@@ -99,35 +105,124 @@ fn picture(name: &str, shape: IconShape, side: f32) -> gpui::Div {
         // On top of the picture.
         .child(div().absolute().inset_0().rounded(corner).border(px(line)).border_color(color(EDGE, 1.)))
 }
-/// A whisper takes one or two lines below its sender.
-fn card_height(notification: &Notify) -> f32 {
-    match notification.whisper.chars().count() {
-        0 => CARD,
-        1..=30 => CARD + 6.,
-        _ => CARD + 22.,
+/// Where the text of an alert goes, before the size the player picked. The bar behind it comes
+/// out from behind the picture and ends in the same shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bar {
+    /// As wide as the text needs.
+    text: f32,
+    /// From the middle of the picture to the tip.
+    width: f32,
+    /// Below the middle of the picture, or above it when negative.
+    top: f32,
+    bottom: f32,
+    shape: IconShape,
+}
+impl Bar {
+    fn new(shape: IconShape, text: f32, whisper: Option<f32>) -> Self {
+        let mut bar = match whisper {
+            // A bit below the middle.
+            None => Self { text: text.min(LONGEST_TEXT), width: 0., top: -8., bottom: 16., shape },
+            Some(whisper) => {
+                let half = if whisper > LONGEST_WHISPER { 28. } else { 20. };
+                Self { text: text.min(LONGEST_TEXT).max(whisper.min(LONGEST_WHISPER)), width: 0., top: -half, bottom: half, shape }
+            }
+        };
+        bar.width = PICTURE / 2. + GAP + bar.text + bar.end();
+        bar
+    }
+    /// How much narrower the bar is than at its tip, this far below the middle of the picture.
+    fn cut(&self, y: f32) -> f32 {
+        let reach = (PICTURE / 2.).max(-self.top).max(self.bottom);
+        let edge = |y: f32| match self.shape {
+            IconShape::Square => 0.,
+            IconShape::Rhomb => y.abs(),
+            IconShape::Circle => reach - (reach * reach - y * y).max(0.).sqrt(),
+        };
+        // The end of a tall bar is not longer than that of a usual one.
+        edge(y) * (16. / edge(self.bottom).max(16.))
+    }
+    /// The part right of the text.
+    fn end(&self) -> f32 {
+        match self.shape {
+            IconShape::Square => 10.,
+            _ => self.cut(self.bottom).max(self.cut(self.top)) + 4.,
+        }
+    }
+    /// The outline, from the middle of the picture.
+    fn outline(&self) -> Vec<(f32, f32)> {
+        const STEPS: usize = 24;
+        let mut points = vec![(0., self.top)];
+        let mut ys: Vec<f32> = match self.shape {
+            IconShape::Square => vec![self.top, self.bottom],
+            IconShape::Rhomb => vec![self.top, 0., self.bottom],
+            IconShape::Circle => (0..=STEPS).map(|step| self.top + (self.bottom - self.top) * step as f32 / STEPS as f32).collect(),
+        };
+        points.extend(ys.drain(..).map(|y| (self.width - self.cut(y), y)));
+        points.push((0., self.bottom));
+        points
     }
 }
-fn cards_height<'a>(cards: impl Iterator<Item = &'a Notify>, scale: f32) -> f32 {
-    let mut count = 0usize;
-    let mut sum = 0.0f32;
-    for card in cards {
-        count += 1;
-        sum += card_height(card);
-    }
-    let gaps = count.saturating_sub(1) as f32 * 6.;
-    (sum + gaps).max(CARD) * scale
+/// The sizes of all alerts of the window.
+struct Layout {
+    bars: Vec<Option<Bar>>,
+    scale: f32,
 }
-pub fn popup_width(scale: f32) -> f32 {
-    280. * scale.max(0.5)
+impl Layout {
+    fn new<'a>(cards: impl Iterator<Item = &'a Notify>, preferences: &Preferences, text: &Arc<gpui::TextSystem>) -> Self {
+        let measure = gpui::WindowTextSystem::new(text.clone());
+        let width = |text: &str, size: f32, weight: gpui::FontWeight| {
+            let text = gpui::SharedString::from(text.replace(['\r', '\n'], " "));
+            let mut font = gpui::font("Segoe UI");
+            font.weight = weight;
+            let run = gpui::TextRun {
+                len: text.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            // Rounded up, so that the last letter always fits.
+            f32::from(measure.shape_line(text, px(size), &[run], None).width).ceil() + 1.
+        };
+        let bars = cards
+            .map(|card| {
+                let title = line(card);
+                // Only a text needs something behind it to be readable. The picture stands on its own.
+                if title.is_empty() && card.whisper.is_empty() {
+                    return None;
+                }
+                let sound = if card.sound.is_some() { 19. } else { 0. };
+                Some(Bar::new(
+                    preferences.advanced.popup_icon_shape,
+                    width(title, 13.5, gpui::FontWeight::SEMIBOLD) + sound,
+                    (!card.whisper.is_empty()).then(|| width(&card.whisper, 12.5, gpui::FontWeight::NORMAL)),
+                ))
+            })
+            .collect();
+        Self { bars, scale: popup_scale(preferences) }
+    }
+    fn height(bar: &Option<Bar>) -> f32 {
+        bar.map_or(CARD, |bar| CARD.max(bar.bottom - bar.top + 2.))
+    }
+    fn size(&self) -> (f32, f32) {
+        let widest = self.bars.iter().flatten().map(|bar| PICTURE / 2. + bar.width).fold(PICTURE, f32::max);
+        let gaps = self.bars.len().saturating_sub(1) as f32 * 6.;
+        let height = self.bars.iter().map(Self::height).sum::<f32>() + gaps;
+        (widest * self.scale, height.max(CARD) * self.scale)
+    }
+}
+fn popup_scale(preferences: &Preferences) -> f32 {
+    preferences.advanced.popup_notification.scale.max(0.5)
 }
 impl Popup {
     /// Takes over the place the player drags the popup to. Saved when the popup is let go,
-    /// or when it closes, so the next one opens there.
+    /// or when it closes, so the next one opens there. The place is that of the picture.
     fn remember_place(&mut self, window: &Window) {
-        let origin = window.bounds().origin;
         let place = &mut self.preferences.advanced.popup_notification;
-        place.x = f32::from(origin.x) as f64;
-        place.y = f32::from(origin.y) as f64;
+        place.x = self.geometry.picture_x(window) as f64;
+        place.y = f32::from(window.bounds().origin.y) as f64;
         self.geometry_dirty = true;
     }
     fn flush_geometry(&mut self) -> bool {
@@ -322,10 +417,11 @@ impl Popup {
             .and_then(|c| c.meter_preferences().ok())
             .unwrap_or_else(|| preferences.clone());
         let status = &effective_prefs.advanced.popup_notification;
-        let scale = status.scale.max(0.5);
-        let init_height = cards_height(notifications.iter(), scale);
+        let picture = PICTURE * popup_scale(&effective_prefs);
+        let skipped = notifications.len().saturating_sub(6);
+        let opened = Layout::new(notifications.iter().skip(skipped), &effective_prefs, cx.text_system()).size();
         let saved_origin = point(px(status.x as f32), px(status.y as f32));
-        let origin = if (status.x != 0. || status.y != 0.)
+        let place = if (status.x != 0. || status.y != 0.)
             && (cx
                 .displays()
                 .iter()
@@ -336,7 +432,15 @@ impl Popup {
         } else {
             point(px(30.), px(90.))
         };
-        let bounds = Bounds::new(origin, size(px(popup_width(scale)), px(init_height)));
+        let center = place + point(px(picture / 2.), px(picture / 2.));
+        let text_left = cx
+            .displays()
+            .iter()
+            .map(|display| display.bounds())
+            .find(|display| display.contains(&center))
+            .is_some_and(|display| center.x > display.center().x);
+        let origin = if text_left { place + point(px(picture - opened.0), px(0.)) } else { place };
+        let bounds = Bounds::new(origin, size(px(opened.0), px(opened.1)));
         let prefs_init = effective_prefs;
         let handle = cx.open_window(
             WindowOptions {
@@ -354,6 +458,11 @@ impl Popup {
                 window.set_window_title("Shinra notification");
                 if visible {
                     crate::meter_geometry::settle(window, origin, cx.foreground_executor());
+                }
+                // A window that was never shown is not at its place yet.
+                #[cfg(feature = "ui-verify")]
+                if !visible {
+                    crate::meter_geometry::put(window, bounds, cx.foreground_executor());
                 }
                 cx.new(|cx| {
                     cx.on_release(|popup: &mut Self, _| {
@@ -373,8 +482,7 @@ impl Popup {
                             .await;
                         if view
                             .update_in(cx, |popup, window, cx| {
-                                let scale =
-                                    popup.preferences.advanced.popup_notification.scale.max(0.5);
+                                let scale = popup_scale(&popup.preferences);
                                 let placed = popup.geometry.tick(
                                     window,
                                     popup.rendered_size,
@@ -419,10 +527,10 @@ impl Popup {
                         synced: None,
                         items: VecDeque::new(),
                         next_id: 1,
-                        rendered_size: (popup_width(scale), init_height),
+                        rendered_size: opened,
                         geometry_dirty: false,
                         _bounds: bounds_sub,
-                        geometry: Default::default(),
+                        geometry: crate::meter_geometry::Geometry::around_picture(picture, text_left, opened.0),
                     };
                     popup.push_batch(notifications);
                     popup
@@ -434,21 +542,24 @@ impl Popup {
     }
 }
 impl Render for Popup {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let click_through = self.preferences.advanced.popup_click_through;
         let opacity = 1. - self.preferences.advanced.popup_transparency;
         let _ = crate::meter_window::apply_overlay(window, click_through);
         crate::meter_window::register(window, self.preferences.topmost);
-        let scale = self.preferences.advanced.popup_notification.scale.max(0.5);
-        let a = &self.preferences.appearance;
-        let width = popup_width(scale);
-        let height = cards_height(self.items.iter().map(|(_, item, _)| item), scale);
-        self.rendered_size = (width, height);
+        let layout = Layout::new(self.items.iter().map(|(_, item, _)| item), &self.preferences, cx.text_system());
+        let scale = layout.scale;
+        let picture_side = PICTURE * scale;
+        self.rendered_size = layout.size();
+        self.geometry.set_picture(picture_side);
+        let text_left = self.geometry.text_left;
+        let background = color(self.preferences.appearance.background, opacity);
         let mut root = div()
             .id("shinra-popup-notifications")
             .size_full()
             .flex()
             .flex_col()
+            .when(text_left, |root| root.items_end())
             .gap(px(6. * scale))
             .font_family("Segoe UI")
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -456,19 +567,34 @@ impl Render for Popup {
                 let _ = crate::meter_window::start_drag(window);
             });
         let shape = self.preferences.advanced.popup_icon_shape;
-        for (_, notification, _) in &self.items {
-            let text = line(notification);
-            // Only a text needs something behind it to be readable. The picture stands on its own.
-            let label = (!text.is_empty() || !notification.whisper.is_empty()).then(|| {
-                div()
-                    .min_w_0()
-                    .px(px(10. * scale))
-                    .py(px(5. * scale))
-                    .rounded(px(6. * scale))
-                    .bg(color(a.background, opacity))
-                    .text_color(rgb(theme::INK))
+        for ((_, notification, _), bar) in self.items.iter().zip(&layout.bars) {
+            let middle = Layout::height(bar) / 2.;
+            // Counted from the side of the picture.
+            let from_side = |element: gpui::Div, at: f32| if text_left { element.right(px(at * scale)) } else { element.left(px(at * scale)) };
+            let label = bar.map(|bar| {
+                let outline = canvas(|_, _, _| (), move |bounds, _, window, _| {
+                    let points: Vec<_> = bar.outline().into_iter().map(|(x, y)| {
+                        let x = px(x * scale);
+                        point(
+                            if text_left { bounds.right() - x } else { bounds.left() + x },
+                            bounds.top() + px((y - bar.top) * scale),
+                        )
+                    }).collect();
+                    let mut path = gpui::PathBuilder::fill();
+                    path.add_polygon(&points, true);
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, background);
+                    }
+                });
+                let text = div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .w(px(bar.text * scale))
                     .flex()
                     .flex_col()
+                    .justify_center()
+                    .text_color(rgb(theme::INK))
                     .child(
                         div()
                             .flex()
@@ -481,7 +607,7 @@ impl Render for Popup {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_size(px(13.5 * scale))
                                     .line_height(px(18. * scale))
-                                    .child(text.to_owned()),
+                                    .child(line(notification).to_owned()),
                             )
                             .when(notification.sound.is_some(), |title| {
                                 title.child(icon("Svg.Sound", 13. * scale, 0xff000000 | theme::FAINT))
@@ -496,18 +622,27 @@ impl Render for Popup {
                                 .text_color(rgb(theme::MUTED))
                                 .child(notification.whisper.clone()),
                         )
-                    })
+                    });
+                from_side(div().absolute(), PICTURE / 2.)
+                    .top(px((middle + bar.top) * scale))
+                    .w(px(bar.width * scale))
+                    .h(px((bar.bottom - bar.top) * scale))
+                    .child(outline.absolute().inset_0())
+                    .child(from_side(text, PICTURE / 2. + GAP))
             });
             root = root.child(
                 div()
-                    .w_full()
-                    .h(px(card_height(notification) * scale))
+                    .relative()
+                    .w(px(bar.map_or(PICTURE, |bar| PICTURE / 2. + bar.width) * scale))
+                    .h(px(middle * 2. * scale))
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6. * scale))
-                    .child(picture(&notification.icon, shape, 46. * scale))
-                    .children(label),
+                    // The picture is on top of the start of the bar.
+                    .children(label)
+                    .child(
+                        from_side(div().absolute(), 0.)
+                            .top(px((middle - PICTURE / 2.) * scale))
+                            .child(picture(&notification.icon, shape, picture_side)),
+                    ),
             );
         }
         gpui::image_cache(gpui::retain_all("popup-images"))
@@ -727,7 +862,8 @@ fn play(sound: Sound, resources: PathBuf, preferences: Preferences) -> anyhow::R
     }
     Ok(())
 }
-/// Moves a popup to every monitor and opens it again, the way the player does.
+/// Moves a popup to both halves of every monitor and opens it again, the way the player does.
+/// Its picture has to stay where it was let go, with the text on the free side. Nothing is shown.
 #[cfg(feature = "ui-verify")]
 pub(super) async fn exercise_places(
     controller: Arc<Mutex<Controller>>,
@@ -735,9 +871,10 @@ pub(super) async fn exercise_places(
 ) -> anyhow::Result<Vec<String>> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::{
-        Foundation::RECT,
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
         UI::WindowsAndMessaging::{
-            GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+            GetClientRect, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
         },
     };
     let timers = cx.background_executor().clone();
@@ -745,8 +882,7 @@ pub(super) async fn exercise_places(
     let shown = |cx: &mut gpui::AsyncApp| {
         cx.update(|cx| {
             let preferences = controller.lock().unwrap().meter_preferences()?;
-            Popup::show(controller.clone(), 0, &preferences, vec![test_alert()], cx)?;
-            let handle = cx.global::<ActivePopup>().0.clone().unwrap();
+            let handle = Popup::open_visible(controller.clone(), 0, &preferences, vec![test_alert()], false, cx)?;
             let hwnd = handle.update(cx, |_, window, _| {
                 let raw = HasWindowHandle::window_handle(window).unwrap().as_raw();
                 let RawWindowHandle::Win32(raw) = raw else { unreachable!() };
@@ -755,10 +891,17 @@ pub(super) async fn exercise_places(
             anyhow::Ok((handle, hwnd))
         })
     };
-    let place = |hwnd: isize| unsafe {
-        let mut rect: RECT = std::mem::zeroed();
-        GetWindowRect(hwnd as _, &mut rect);
-        (rect.left, rect.top)
+    // The left edge of the picture and the top, and whether the text is left of it.
+    let place = |handle: &WindowHandle<Popup>, hwnd: isize, cx: &mut gpui::AsyncApp| {
+        let (side, left) = handle.update(cx, |popup, window, _| {
+            ((PICTURE * popup_scale(&popup.preferences) * window.scale_factor()).round() as i32, popup.geometry.text_left)
+        })?;
+        let (mut client, mut corner): (RECT, POINT) = unsafe { std::mem::zeroed() };
+        unsafe {
+            GetClientRect(hwnd as _, &mut client);
+            ClientToScreen(hwnd as _, &mut corner);
+        }
+        anyhow::Ok((if left { corner.x + client.right - side } else { corner.x }, corner.y, left))
     };
     wait(500).await;
     cx.update(Popup::clear);
@@ -767,16 +910,20 @@ pub(super) async fn exercise_places(
     });
     let mut log = Vec::new();
     for display in displays {
-        for closes_by_itself in [false, true] {
+        for (right_half, closes_by_itself) in [(false, false), (true, false), (true, true), (false, true)] {
             let (handle, hwnd) = shown(cx)?;
             wait(300).await;
-            let x = f32::from(display.origin.x) as i32 + 300 + 200 * i32::from(closes_by_itself);
+            let middle = f32::from(display.center().x) as i32;
+            let x = middle + if right_half { 300 } else { -500 } + 60 * i32::from(closes_by_itself);
+            let before = place(&handle, hwnd, cx)?;
+            let mut rect: RECT = unsafe { std::mem::zeroed() };
+            unsafe { GetWindowRect(hwnd as _, &mut rect) };
             let y = f32::from(display.origin.y) as i32 + 400;
             unsafe {
                 SetWindowPos(
                     hwnd as _,
                     std::ptr::null_mut(),
-                    x,
+                    x - (before.0 - rect.left),
                     y,
                     0,
                     0,
@@ -786,21 +933,24 @@ pub(super) async fn exercise_places(
             handle.update(cx, |popup, window, _| {
                 popup.geometry.note_move();
                 popup.remember_place(window);
+                popup.geometry_dirty = true;
                 if closes_by_itself {
                     popup.items.clear();
                 }
             })?;
-            wait(300).await;
+            wait(500).await;
             if !closes_by_itself {
+                let now = place(&handle, hwnd, cx)?;
+                anyhow::ensure!((now.0 - x).abs() <= 1 && now.2 == right_half, "{x} became {now:?}: {log:?}");
                 cx.update(Popup::clear);
             }
             wait(100).await;
-            let (_, hwnd) = shown(cx)?;
-            wait(300).await;
-            let now = place(hwnd);
-            log.push(format!("moved to {x},{y}, next one at {},{}", now.0, now.1));
+            let (handle, hwnd) = shown(cx)?;
+            wait(500).await;
+            let now = place(&handle, hwnd, cx)?;
+            log.push(format!("moved to {x},{y}, next one at {now:?}"));
             anyhow::ensure!(
-                (now.0 - x).abs() <= 1 && (now.1 - y).abs() <= 1,
+                (now.0 - x).abs() <= 1 && (now.1 - y).abs() <= 1 && now.2 == right_half,
                 "Not remembered: {log:?}"
             );
             cx.update(Popup::clear);
@@ -812,6 +962,23 @@ pub(super) async fn exercise_places(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_bar_is_as_wide_as_its_text_and_ends_like_the_picture() {
+        for shape in IconShape::ALL {
+            let bar = |text, whisper| Bar::new(shape, text, whisper);
+            assert!((bar(120., None).width - bar(40., None).width - 80.).abs() < 0.01);
+            assert_eq!(bar(9000., None).text, LONGEST_TEXT);
+            for bar in [bar(40., None), bar(80., Some(120.)), bar(80., Some(900.))] {
+                let points = bar.outline();
+                let tip = points.iter().map(|point| point.0).fold(0., f32::max);
+                assert!((tip - bar.width).abs() < 0.2, "{bar:?}");
+                // The text never runs over the end.
+                let text = PICTURE / 2. + GAP + bar.text;
+                assert!(points[1..points.len() - 1].iter().all(|point| point.0 >= text), "{bar:?} {points:?}");
+            }
+        }
+        assert!(Bar::new(IconShape::Rhomb, 80., Some(900.)).text >= LONGEST_WHISPER);
+    }
     #[cfg(feature = "ui-verify")]
     #[test]
     fn an_alert_is_drawn_again_only_when_the_settings_change() {

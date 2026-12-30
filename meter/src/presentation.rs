@@ -31,6 +31,8 @@ pub struct Appearance {
     pub detail_opacity: f32,
     pub background: u32,
     pub border: u32,
+    /// The main color of all windows: switches, buttons and what is picked.
+    pub accent: u32,
     pub dps_color: u32,
     pub tank_color: u32,
     pub healer_color: u32,
@@ -54,6 +56,7 @@ impl Default for Appearance {
             detail_opacity: 0.9,
             background: 0xff000000,
             border: 0xff000000,
+            accent: 0xfff4a479,
             dps_color: 0xffff4466,
             tank_color: 0xff44b2fc,
             healer_color: 0xff3be24b,

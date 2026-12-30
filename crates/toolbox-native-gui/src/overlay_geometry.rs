@@ -21,8 +21,23 @@ pub struct Anchor {
     pub work: Rect,
     right: bool,
     bottom: bool,
+    /// Set for a window that always grows to one side: true keeps its right edge in place.
+    grows_left: Option<bool>,
+}
+/// Whether the text of an alert goes left of its picture: away from the closer edge of the screen.
+pub fn text_goes_left(picture_center: i32, work: Rect) -> bool {
+    picture_center > work.x + work.width / 2
 }
 impl Anchor {
+    /// For a picture that stays where it is while the text next to it changes.
+    pub fn at_picture(picture: Rect, work: Rect) -> Self {
+        let mut anchor = Self::new(picture, work, 0);
+        anchor.grows_left = Some(text_goes_left(anchor.rect.x + anchor.rect.width / 2, work));
+        anchor
+    }
+    pub fn grows_left(&self) -> bool {
+        self.grows_left == Some(true)
+    }
     pub fn new(mut rect: Rect, work: Rect, snap: i32) -> Self {
         rect.width = rect.width.clamp(1, work.width.max(1));
         rect.height = rect.height.clamp(1, work.height.max(1));
@@ -53,15 +68,16 @@ impl Anchor {
             work,
             right: rect.right() == work.right(),
             bottom: rect.bottom() == work.bottom(),
+            grows_left: None,
         }
     }
     pub fn fit(self, width: i32, height: i32) -> Rect {
         let width = width.clamp(1, self.work.width.max(1));
         let height = height.clamp(1, self.work.height.max(1));
-        let x = if self.right {
-            self.work.right() - width
-        } else {
-            self.rect.x
+        let x = match (self.grows_left, self.right) {
+            (Some(true), _) => self.rect.right() - width,
+            (None, true) => self.work.right() - width,
+            _ => self.rect.x,
         };
         let y = if self.bottom {
             self.work.bottom() - height
@@ -100,6 +116,21 @@ mod tests {
                 assert!(placed.y >= work.y && placed.bottom() <= work.bottom());
             }
             assert_eq!(anchor.fit(282, 114), idle);
+        }
+    }
+    #[test]
+    fn a_picture_stays_in_place_and_its_text_goes_to_the_free_side() {
+        for work in [rect(0, 0, 1920, 1040), rect(-2560, 0, 2560, 1400)] {
+            let half = work.x + work.width / 2;
+            for (x, left) in [(work.x, false), (half - 24, false), (half - 22, true), (work.right() - 46, true)] {
+                let anchor = Anchor::at_picture(rect(x, 300, 46, 50), work);
+                assert_eq!(anchor.grows_left(), left, "{x}");
+                for width in [46, 180, 400] {
+                    let placed = anchor.fit(width, 50);
+                    let picture = if left { placed.right() - 46 } else { placed.x };
+                    assert_eq!((picture, placed.width), (x, width));
+                }
+            }
         }
     }
     #[test]

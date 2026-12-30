@@ -267,7 +267,7 @@ impl Render for Chat {
                     .cursor_pointer()
                     .text_color(crate::meter::color(tint, 1.))
                     .when(self.selected.contains(&id), |d| {
-                        d.bg(theme::alpha(theme::ACCENT, 0.14))
+                        d.bg(theme::alpha(theme::accent(), 0.14))
                     })
                     .when(!self.selected.contains(&id), |d| {
                         d.hover(|style| style.bg(theme::alpha(0xffffff, 0.04)))

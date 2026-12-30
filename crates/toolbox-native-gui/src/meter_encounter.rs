@@ -222,7 +222,7 @@ impl EncounterWindow {
                         .h_full()
                         .w(relative((percent.clamp(0, 100)) as f32 / 100.))
                         .rounded(px(2. * s))
-                        .bg(rgb(if strong { theme::ACCENT } else { theme::MUTED })),
+                        .bg(rgb(if strong { theme::accent() } else { theme::MUTED })),
                 ),
         )
     }
@@ -317,7 +317,7 @@ impl Render for EncounterWindow {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .when(expanded, |row| row.bg(theme::alpha(theme::ACCENT, 0.07)))
+                    .when(expanded, |row| row.bg(theme::alpha(theme::accent(), 0.07)))
                     .when(!expanded, |row| {
                         row.hover(|style| style.bg(theme::alpha(0xffffff, 0.05)))
                     })
@@ -329,7 +329,7 @@ impl Render for EncounterWindow {
                             .child(theme::glyph(
                                 if expanded { "chevron-up" } else { "chevron-down" },
                                 14. * s,
-                                if expanded { theme::ACCENT } else { theme::FAINT },
+                                if expanded { theme::accent() } else { theme::FAINT },
                             )),
                     )
                     .child(skill_image(&buff.icon, 30. * s))

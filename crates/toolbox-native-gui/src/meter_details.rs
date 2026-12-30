@@ -531,7 +531,7 @@ impl DetailsWindow {
                 div()
                     .w(px(265. * s))
                     .pl(px(25. * s))
-                    .when(self.sort == usize::MAX, |cell| cell.text_color(rgb(theme::ACCENT)))
+                    .when(self.sort == usize::MAX, |cell| cell.text_color(rgb(theme::accent())))
                     .child(format!(
                         "Skill{}",
                         if self.sort == usize::MAX {
@@ -563,7 +563,7 @@ impl DetailsWindow {
                     75.,
                     s,
                 )
-                .when(self.sort == index, |cell| cell.text_color(rgb(theme::ACCENT)))
+                .when(self.sort == index, |cell| cell.text_color(rgb(theme::accent())))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |view, _, _, cx| view.sort(index, cx)),
@@ -620,14 +620,14 @@ impl DetailsWindow {
                 .h(px(40. * s))
                 .px(px(10. * s))
                 .cursor_pointer()
-                .when(expanded, |row| row.bg(theme::alpha(theme::ACCENT, 0.06)))
+                .when(expanded, |row| row.bg(theme::alpha(theme::accent(), 0.06)))
                 .when(!expanded, |row| {
                     row.hover(|style| style.bg(theme::alpha(0xffffff, 0.05)))
                 })
                 .child(div().w(px(25. * s)).flex().items_center().child(theme::glyph(
                     if expanded { "chevron-up" } else { "chevron-down" },
                     14. * s,
-                    if expanded { theme::ACCENT } else { theme::FAINT },
+                    if expanded { theme::accent() } else { theme::FAINT },
                 )))
                 .child(skill_image(
                     group
@@ -787,7 +787,7 @@ impl DetailsWindow {
                     .child(div().w(px(25. * s)).flex().items_center().child(theme::glyph(
                         if expanded { "chevron-up" } else { "chevron-down" },
                         14. * s,
-                        if expanded { theme::ACCENT } else { theme::FAINT },
+                        if expanded { theme::accent() } else { theme::FAINT },
                     )))
                     .child(skill_image(&buff.icon, 30. * s))
                     .child(
@@ -1176,7 +1176,7 @@ impl Render for DetailsWindow {
                     .cursor_pointer()
                     .border_b_2()
                     .when(self.tab == tab, |e| {
-                        e.border_color(rgb(theme::ACCENT))
+                        e.border_color(rgb(theme::accent()))
                             .text_color(rgb(theme::INK))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })

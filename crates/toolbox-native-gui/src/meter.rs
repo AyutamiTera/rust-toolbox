@@ -207,6 +207,7 @@ impl MeterWindow {
         cx: &mut gpui::App,
     ) -> anyhow::Result<gpui::WindowHandle<Self>> {
         let preferences = controller.lock().unwrap().meter_preferences()?;
+        theme::use_accent(preferences.appearance.accent, cx);
         let initial_ups = preferences.updates_per_second;
         let s = preferences.scale;
         let footer_space = if preferences.click_through { 0. } else { 35. };
@@ -457,6 +458,7 @@ impl MeterWindow {
                                                 view.preferences = settings;
                                             }
                                         }
+                                        theme::use_accent(view.preferences.appearance.accent, cx);
                                         if prefs_changed {
                                             interval = refresh_interval(
                                                 view.preferences.updates_per_second,
@@ -1166,7 +1168,7 @@ impl Render for MeterWindow {
                     view.summary.interval() / 10_000_000 % 60
                 )
             };
-            let emblem = if is_total { theme::MUTED } else { theme::ACCENT };
+            let emblem = if is_total { theme::MUTED } else { theme::accent() };
             // GPUI clips children to rectangles, not to the card's rounded
             // corners, so everything drawn into a corner carries the card's
             // radius itself (header tint, accent stripe, hover highlights,
@@ -1314,13 +1316,13 @@ impl Render for MeterWindow {
                             div()
                                 .text_size(px(16. * s))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(if show_est { theme::ACCENT } else { theme::INK }))
+                                .text_color(rgb(if show_est { theme::accent() } else { theme::INK }))
                                 .child(timer_label),
                         )
                         .child(icon(
                             "Svg.Timer",
                             14. * s,
-                            0xff000000 | if estimating { theme::ACCENT } else { theme::FAINT },
+                            0xff000000 | if estimating { theme::accent() } else { theme::FAINT },
                         )),
                 );
             }
@@ -1347,13 +1349,13 @@ impl Render for MeterWindow {
                             .text_size(px(13. * s))
                             .text_color(rgb(if selected { theme::INK } else { theme::MUTED }))
                             .cursor_pointer()
-                            .when(selected, |item| item.bg(theme::alpha(theme::ACCENT, 0.18)))
+                            .when(selected, |item| item.bg(theme::alpha(theme::accent(), 0.18)))
                             .when(!selected, |item| {
                                 item.hover(|style| style.bg(theme::alpha(0xffffff, 0.06)))
                             })
                             .child(div().flex_1().min_w_0().truncate().child(name))
                             .when(selected, |item| {
-                                item.child(theme::glyph("check", 13. * s, theme::ACCENT))
+                                item.child(theme::glyph("check", 13. * s, theme::accent()))
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -1720,7 +1722,7 @@ impl Render for MeterWindow {
             footer_bar = footer_bar.child(self.button(
                 "pause",
                 if paused { "Svg.Play" } else { "Svg.Pause" },
-                if paused { 0xff000000 | theme::ACCENT } else { tool },
+                if paused { 0xff000000 | theme::accent() } else { tool },
                 s,
                 cx,
             ));

@@ -130,6 +130,7 @@ impl MeterSettings {
         controller: Arc<Mutex<Controller>>, id: u64, page: usize, visible: bool, cx: &mut gpui::App,
     ) -> anyhow::Result<gpui::WindowHandle<Self>> {
         let draft = controller.lock().unwrap().meter_preferences()?;
+        theme::use_accent(draft.appearance.accent, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -221,6 +222,7 @@ impl MeterSettings {
                 } else {
                     let current = self.controller.lock().unwrap().meter_preferences();
                     self.draft = draft;
+                    theme::use_accent(self.draft.appearance.accent, cx);
                     if let Ok(current) = current {
                         self.sync_window_positions(&current);
                     }
@@ -607,7 +609,7 @@ impl MeterSettings {
                 plain
             }
         };
-        let tint = if enabled { theme::ACCENT } else { theme::FAINT };
+        let tint = if enabled { theme::accent() } else { theme::FAINT };
         div()
             .w(relative(0.5))
             .pr(px(24.))
@@ -1120,9 +1122,9 @@ impl MeterSettings {
                     .gap(px(4.))
                     .text_size(px(12.5));
                 keys = if active {
-                    keys.border_color(rgb(theme::ACCENT))
-                        .bg(theme::alpha(theme::ACCENT, 0.1))
-                        .text_color(rgb(theme::ACCENT))
+                    keys.border_color(rgb(theme::accent()))
+                        .bg(theme::alpha(theme::accent(), 0.1))
+                        .text_color(rgb(theme::accent()))
                         .child("Press a shortcut…")
                 } else if unset {
                     keys.border_color(theme::alpha(0xffffff, 0.12))
@@ -1155,7 +1157,7 @@ impl MeterSettings {
                         theme::segment(gpui::SharedString::from(format!("set-{path}")), false, 1.)
                             .debug_selector(|| format!("set-{path}"))
                             .w(px(70.))
-                            .text_color(rgb(if active { theme::MUTED } else { theme::ACCENT }))
+                            .text_color(rgb(if active { theme::MUTED } else { theme::accent() }))
                             .child(if active {
                                 "Cancel"
                             } else if unset {
@@ -1275,7 +1277,7 @@ impl MeterSettings {
             .bg(theme::alpha(0xffffff, if selected { 0.08 } else { 0.04 }))
             .border_1()
             .border_color(if selected {
-                theme::alpha(theme::ACCENT, 0.8)
+                theme::alpha(theme::accent(), 0.8)
             } else {
                 theme::alpha(0xffffff, 0.12)
             })
@@ -1337,6 +1339,7 @@ impl MeterSettings {
             "appearance.healer_color" => Some(defaults.healer_color),
             "appearance.background" => Some(defaults.background),
             "appearance.border" => Some(defaults.border),
+            "appearance.accent" => Some(defaults.accent),
             "appearance.self_color" => Some(defaults.self_color),
             _ => None,
         };
@@ -1473,7 +1476,7 @@ impl MeterSettings {
                 .rounded(px(10.))
                 .bg(rgb(0x1d2228))
                 .border_1()
-                .border_color(theme::alpha(theme::ACCENT, 0.5))
+                .border_color(theme::alpha(theme::accent(), 0.5))
                 .p(px(6.))
                 .flex()
                 .flex_col()
@@ -1491,7 +1494,7 @@ impl MeterSettings {
                         .gap_2()
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(|style| style.bg(theme::alpha(theme::ACCENT, 0.16)))
+                        .hover(|style| style.bg(theme::alpha(theme::accent(), 0.16)))
                         .child(icon(item_icon, 15., 0xff000000 | theme::MUTED))
                         .child(div().text_size(px(12.5)).child(item_label))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1529,7 +1532,7 @@ impl MeterSettings {
                         if paused { "Svg.Play" } else { "Svg.Pause" },
                         if paused { "Resume" } else { "Pause" },
                         if paused { "Start counting again." } else { "Stop counting until you resume." },
-                        theme::ACCENT,
+                        theme::accent(),
                         cx,
                     ))
                     .child(self.home_submenu_tile(
@@ -1743,7 +1746,7 @@ impl MeterSettings {
                         .items_center()
                         .justify_between()
                         .cursor_pointer()
-                        .when(active, |el| el.bg(theme::alpha(theme::ACCENT, 0.22)))
+                        .when(active, |el| el.bg(theme::alpha(theme::accent(), 0.22)))
                         .when(!active, |el| el.hover(|el| el.bg(theme::alpha(0xffffff, 0.08))))
                         .child(value)
                         .child(
@@ -1810,7 +1813,7 @@ impl MeterSettings {
                 .rounded(px(8.))
                 .bg(rgb(0x1d2228))
                 .border_1()
-                .border_color(theme::alpha(theme::ACCENT, 0.4))
+                .border_color(theme::alpha(theme::accent(), 0.4))
                 .shadow_md()
                 .flex()
                 .flex_col()
@@ -1837,7 +1840,7 @@ impl MeterSettings {
                         .rounded_sm()
                         .text_size(px(12.))
                         .cursor_pointer()
-                        .when(opt == current, |el| el.bg(theme::alpha(theme::ACCENT, 0.22)))
+                        .when(opt == current, |el| el.bg(theme::alpha(theme::accent(), 0.22)))
                         .when(opt != current, |el| el.hover(|el| el.bg(theme::alpha(0xffffff, 0.08))))
                         .child(label)
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -1925,7 +1928,7 @@ impl MeterSettings {
                         .child(theme::glyph(
                             if shown { "eye-off" } else { "eye" },
                             16.,
-                            if shown { theme::ACCENT } else { theme::MUTED },
+                            if shown { theme::accent() } else { theme::MUTED },
                         ))
                         .tooltip(crate::meter_tooltip::text(if shown {
                             "Hide token"
@@ -2113,7 +2116,7 @@ impl Render for MeterSettings {
                     .text_size(px(13.))
                     .when(active, |element| {
                         element
-                            .bg(theme::alpha(theme::ACCENT, 0.16))
+                            .bg(theme::alpha(theme::accent(), 0.16))
                             .text_color(rgb(theme::INK))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
@@ -2125,7 +2128,7 @@ impl Render for MeterSettings {
                     .child(icon(
                         glyph,
                         16.,
-                        0xff000000 | if active { theme::ACCENT } else { theme::FAINT },
+                        0xff000000 | if active { theme::accent() } else { theme::FAINT },
                     ))
                     .child(label)
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -2202,9 +2205,16 @@ impl Render for MeterSettings {
                             div()
                                 .flex()
                                 .gap(px(10.))
-                                .child(self.color_swatch("appearance.background", "Background", cx))
-                                .child(self.color_swatch("appearance.border", "Border", cx))
+                                .mb(px(10.))
+                                .child(self.color_swatch("appearance.accent", "Main", cx))
                                 .child(self.color_swatch("appearance.self_color", "You", cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .child(self.color_swatch("appearance.background", "Background", cx))
+                                .child(self.color_swatch("appearance.border", "Border", cx)),
                         );
                     if let Some(editor) = self.color_editor(cx) {
                         page_body = page_body.child(editor);
@@ -2375,7 +2385,7 @@ impl Render for MeterSettings {
                 header.child(
                     theme::accent_button("add-server-btn", 1.)
                         .debug_selector(|| "server-add".to_owned())
-                        .child(theme::glyph("plus", 14., theme::ACCENT))
+                        .child(theme::glyph("plus", 14., theme::accent()))
                         .child("Add server")
                         .on_click(cx.listener(|view, _, _, cx| view.action("server-add", cx))),
                 )
@@ -2449,7 +2459,7 @@ impl Render for MeterSettings {
                     .gap(px(10.))
                     .border_b_1()
                     .border_color(theme::alpha(0xffffff, 0.08))
-                    .child(icon("Svg.Settings", 16., 0xff000000 | theme::ACCENT))
+                    .child(icon("Svg.Settings", 16., 0xff000000 | theme::accent()))
                     .child(
                         div()
                             .flex_1()
@@ -2771,7 +2781,7 @@ mod tests {
 
         // Colors.
         for (at, colors) in [
-            (2, vec!["appearance.background", "appearance.border", "appearance.self_color"]),
+            (2, vec!["appearance.accent", "appearance.background", "appearance.border", "appearance.self_color"]),
             (3, vec!["appearance.dps_color", "appearance.tank_color", "appearance.healer_color"]),
             (10, ["say", "emotes", "general", "trading", "group", "raid", "guild", "whisper", "area", "private_channel", "alliance"]
                 .iter().map(|name| &*Box::leak(format!("advanced.chat_colors.{name}").into_boxed_str())).collect()),
