@@ -5683,7 +5683,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6521,7 +6521,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-native-gui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "async-channel",
