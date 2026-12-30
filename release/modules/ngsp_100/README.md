@@ -8,6 +8,10 @@ Turn it on in My Mods. Type these commands in the Toolbox chat channel:
 - `ngsp ui`: open its settings.
 - `ngping`: show your ping.
 
+## Turn off single skills
+
+Open the settings with `ngsp ui`, pick a class under **Skills for Each Class**, and switch off any skill that acts up. That skill then waits for the server, as if NGSP was off. The other skills stay fast. All skills are on at first.
+
 ## For Warriors
 
 These do nothing for other classes.

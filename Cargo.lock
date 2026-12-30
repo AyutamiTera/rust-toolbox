@@ -5963,11 +5963,13 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-card-fusion"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "serde_json",
+ "toolbox-input",
  "toolbox-plugin",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6087,7 +6089,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-ngsp-100"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "anyhow",
  "chrono",

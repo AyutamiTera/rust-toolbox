@@ -45,6 +45,7 @@ toolbox-mod-battle-notify = { path = "../mods/battle-notify", default-features =
 toolbox-mod-broker-checker = { path = "../mods/broker-checker", default-features = false }
 toolbox-mod-broker-watcher = { path = "../mods/broker-watcher", default-features = false }
 toolbox-mod-camera-control = { path = "../mods/camera-control", default-features = false }
+toolbox-mod-card-fusion = { path = "../mods/card-fusion", default-features = false }
 toolbox-mod-dynamic-day = { path = "../mods/dynamic-day", default-features = false }
 toolbox-mod-emulator-swapper = { path = "../mods/emulator-swapper", default-features = false }
 toolbox-mod-fps-utils = { path = "../mods/fps-utils", default-features = false }

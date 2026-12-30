@@ -245,12 +245,23 @@ impl Ngsp {
         }
     }
 
+    /// Whether the player turned this skill off on the settings page.
+    fn left_to_server(&self, job: u32, skill: SkillId) -> bool {
+        crate::CLASSES.get(job as usize)
+            .is_some_and(|class| crate::is_off(&self.settings.data_shared(), class, base(skill.id)))
+    }
+
     fn raw_rule(&self, session: &mut Session, skill: SkillId) -> Option<Arc<Value>> {
         if skill.npc || skill.kind != 1 {
             return None;
         }
         self.ensure_book(session);
         let book = session.book.as_ref()?;
+        // One that is playing right now still ends as it should.
+        let playing = session.play.current.is_some_and(|now| now.local && base(now.skill.id) == base(skill.id));
+        if !playing && self.left_to_server(book.job, skill) {
+            return None;
+        }
         session.play.rules.entry(skill.id)
             .or_insert_with(|| self.rules.skill(book, skill.id).map(Arc::new))
             .clone()
@@ -667,6 +678,9 @@ impl Ngsp {
                     }
                 }
             }
+        }
+        if !letting_go && self.left_to_server(job, pressed) {
+            return self.leave(pressed, "turned off in the settings");
         }
         let mut rule = match self.rule(session, pressed) {
             Some(rule) => rule,

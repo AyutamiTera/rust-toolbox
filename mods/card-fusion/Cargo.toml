@@ -1,13 +1,22 @@
 [package]
 name = "toolbox-mod-card-fusion"
 # Raise this to give people an update of this mod.
-version = "1.0.1"
+version = "1.1.0"
 edition.workspace = true
 publish = false
 license.workspace = true
-description = "Fuses your spare cards for you with a chat command."
+description = "Fuses your spare cards for you, from a menu in the game or with a chat command."
+
+[features]
+# Without it there is only what the app uses for its settings file.
+default = ["mod"]
+mod = ["dep:anyhow", "dep:toolbox-input", "dep:windows-sys"]
 
 [dependencies]
-anyhow.workspace = true
+anyhow = { workspace = true, optional = true }
 serde_json.workspace = true
+toolbox-input = { path = "../../crates/toolbox-input", optional = true }
 toolbox-plugin.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true, features = ["Win32_Globalization"] }

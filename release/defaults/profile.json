@@ -843,7 +843,7 @@
                         "conflicts":  [
 
                                       ],
-                        "reason":  "Native port of installed Asura Card Fusion 1.4.4, protocol 376012",
+                        "reason":  "Native port of Enndy1005's Asura Card Fusion 1.6.0, protocol 376012",
                         "commandPrefix":  "Card Fusion",
                         "reloadable":  true
                     },

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "data": {
+    "hotkey": "Ctrl+Alt+F6",
+    "collectionCheck": true,
+    "blacklist": {
+      "310027": true,
+      "310068": true,
+      "311027": true,
+      "311068": true,
+      "341034": true
+    }
+  }
+}

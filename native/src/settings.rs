@@ -334,6 +334,7 @@ impl Settings {
             }
             crate::emulator_swapper::ID => (None, crate::emulator_swapper::defaults()),
             crate::skill_direction::ID => (Some(crate::skill_direction::VERSION), crate::skill_direction::defaults()),
+            crate::card_fusion::ID => (Some(crate::card_fusion::VERSION), crate::card_fusion::defaults()),
             crate::no_more_auras::ID => (Some(crate::no_more_auras::VERSION), crate::no_more_auras::defaults()),
             crate::tcc::ID => (None, serde_json::from_str(crate::tcc::SETTINGS)?),
             crate::broker_checker::ID => (None, crate::broker_checker::defaults()),
@@ -538,7 +539,15 @@ impl Settings {
             if matches!(id, "anti-bodyblock" | "pinger.js" | "barsetrum.js") && document.get("enabled").is_none() {
                 document["enabled"] = json!(id != "barsetrum.js");
             }
-            // Files from before this setting don't have it.
+            // Files from before a setting don't have it, and what is missing can't be changed on
+            // the page. The mod already counts a missing one as the usual.
+            if id == "ngsp_100" {
+                for (key, usual) in crate::ngsp::defaults().as_object().into_iter().flatten() {
+                    if document.get(key).is_none() {
+                        document[key] = usual.clone();
+                    }
+                }
+            }
             if id == "pinger.js" && !document[PINGER_AFTER_BOSS].is_boolean() {
                 document[PINGER_AFTER_BOSS] = json!(false);
             }
@@ -560,6 +569,9 @@ impl Settings {
         }
         if id == crate::no_more_auras::ID {
             document["data"] = crate::no_more_auras::migrate(document["data"].take());
+        }
+        if id == crate::card_fusion::ID {
+            document["data"] = crate::card_fusion::migrate(document["data"].take());
         }
         if id == crate::skill_direction::ID {
             document["data"] = crate::skill_direction::migrate(&document["data"]);

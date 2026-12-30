@@ -11,5 +11,6 @@
   "warriorItemCancel": false,
   "warriorWaltzWait": 1100,
   "warriorParryWait": 2200,
-  "warriorDiagnostics": false
+  "warriorDiagnostics": false,
+  "skillsOff": {}
 }

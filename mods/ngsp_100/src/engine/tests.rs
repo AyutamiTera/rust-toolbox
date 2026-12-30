@@ -309,6 +309,42 @@ fn a_skill_is_played_to_its_end_and_the_servers_packets_change_nothing() {
 }
 
 #[test]
+fn a_skill_that_is_turned_off_is_left_to_the_server() {
+    let Some(mut sandbox) = Sandbox::new() else { return; };
+    fn off(sandbox: &Sandbox, skills: Value) {
+        sandbox.actor.settings.change(crate::SKILLS_OFF, skills, true).unwrap();
+    }
+    // Another class's list changes nothing.
+    off(&sandbox, json!({"Lancer":[1]}));
+    assert!(sandbox.press(10100));
+    assert_eq!(sandbox.shown(), ["play 10100 part 0"]);
+    // Turned off while it plays, it still ends as usual.
+    off(&sandbox, json!({"Warrior":[1,28]}));
+    assert!(sandbox.stage(42, 0, 10100).1.is_none());
+    assert!(sandbox.wait(453).is_empty());
+    sandbox.wait_for_end(47.534);
+    assert!(!sandbox.server_end(42, 10100, 0));
+    // From the next press on, everything about it comes from the server.
+    assert!(sandbox.press(10100));
+    assert!(sandbox.wait(300).is_empty());
+    assert!(sandbox.stage(43, 0, 10100).1.is_some());
+    assert!(sandbox.server_end(43, 10100, 0));
+    // Its other versions are off as well, and the other skills are not.
+    assert!(sandbox.press(110100));
+    assert_eq!(sandbox.shown(), ["play 110100 part 0"]);
+    sandbox.stage(44, 0, 110100);
+    sandbox.wait(20);
+    assert!(sandbox.press(280100));
+    assert!(sandbox.shown().is_empty());
+    assert!(sandbox.stage(45, 0, 280130).1.is_some());
+    off(&sandbox, json!({}));
+    sandbox.actor.reset(&mut sandbox.dispatch, false, true).unwrap();
+    sandbox.shown();
+    assert!(sandbox.press(280100));
+    assert_eq!(sandbox.shown(), ["play 280100 part 0"]);
+}
+
+#[test]
 fn the_next_skill_starts_before_the_server_ended_the_last_one() {
     let Some(mut sandbox) = Sandbox::new() else { return; };
     assert!(sandbox.press(110100));

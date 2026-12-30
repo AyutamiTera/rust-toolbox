@@ -353,6 +353,27 @@ mod tests {
         assert!(rules.for_template(42).unwrap().is_none());
     }
 
+    /// The settings page lists every skill that is played, and no others.
+    #[test]
+    fn every_played_skill_has_its_switch() {
+        let rules = Rules::load().unwrap();
+        let mut played = std::collections::BTreeMap::<&str, std::collections::BTreeSet<u32>>::new();
+        for template in rules.templates.keys() {
+            let Some(book) = rules.for_template(*template).unwrap() else { continue };
+            let skills = book.skills.keys().filter(|id| rules.skill(&book, **id).is_some_and(|rule| super::played(&rule)));
+            // The ones that every class has are not among them.
+            played.entry(crate::CLASSES[book.job as usize]).or_default()
+                .extend(skills.map(|id| id / 10000).filter(|base| rules.preset["*"][base.to_string()] != true));
+        }
+        if let Ok(file) = std::env::var("WRITE_PLAYED") {
+            std::fs::write(file, serde_json::to_string(&played).unwrap()).unwrap();
+        }
+        for class in crate::CLASSES {
+            let listed: Vec<_> = crate::skills(class).into_iter().map(|(base, _)| base).collect();
+            assert_eq!(listed, played[class].iter().copied().collect::<Vec<_>>(), "{class}");
+        }
+    }
+
     /// The same 99 templates and as many bytes as when they were packed all together.
     #[test]
     fn every_template_unpacks() {

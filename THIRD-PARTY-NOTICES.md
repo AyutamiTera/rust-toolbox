@@ -85,12 +85,13 @@ review and removal on request):
 | `warrior-scythe-counter` | Dominic | Unspecified |
 | `warrior-edge-ui` | Snug | Unspecified |
 | `aacoin`, `sorc-arcane-pulse-charge` | dahlia | Unspecified |
+| `card-fusion` | Enndy1005 | Unspecified |
 | `sorc-fusion-counter` | Hail . Snug | Unspecified |
 | `auto-ice-lances` | Salchy | Unspecified |
 | `preset-switch` | omk-education | MIT (file included) |
 | `tera-game-state` | Caali | Unspecified |
 | `yarm` | Hail | Unspecified |
-| `anywhere`, `auto-loot`, `barsetrum.js`, `card-fusion`, `external-interface`, `itemcachelight`, `library`, `ngsp_100`, `ninja-skill-effects`, `nomoreinventorylag-master`, `ping`, `ping-remover-legacy`, `pinger.js`, `resistance-tracker` | Community / various | Unspecified |
+| `anywhere`, `auto-loot`, `barsetrum.js`, `external-interface`, `itemcachelight`, `library`, `ngsp_100`, `ninja-skill-effects`, `nomoreinventorylag-master`, `ping`, `ping-remover-legacy`, `pinger.js`, `resistance-tracker` | Community / various | Unspecified |
 
 If you are the author of a module listed without a license and want it updated
 or removed, please open an issue in this repository.

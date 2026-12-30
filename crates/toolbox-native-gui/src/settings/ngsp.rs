@@ -1,4 +1,5 @@
 use super::*;
+use toolbox_native::ngsp::{is_off, skills, CLASSES, ID, SKILLS_OFF};
 
 pub(super) const SWITCHES: &[cards::Switch] = &[
     (
@@ -48,6 +49,125 @@ pub(super) const POTIONS: &[cards::Switch] = &[
 ];
 
 impl SettingsWindow {
+    /// The class whose skills are shown.
+    fn ngsp_class(&self) -> &'static str {
+        let selected = self.selected_class.as_deref();
+        CLASSES.into_iter().find(|class| Some(*class) == selected).unwrap_or(CLASSES[0])
+    }
+    /// Lets NGSP play these skills, or leaves them to the server.
+    fn switch_skills(&mut self, class: &'static str, changed: &[u32], on: bool, label: String, cx: &mut Context<Self>) {
+        let off: Vec<u32> = skills(class)
+            .into_iter()
+            .map(|(skill, _)| skill)
+            .filter(|skill| if changed.contains(skill) { !on } else { is_off(&self.data, class, *skill) })
+            .collect();
+        let mut all = self.data[SKILLS_OFF].as_object().cloned().unwrap_or_default();
+        if off.is_empty() {
+            all.remove(class);
+        } else {
+            all.insert(class.into(), off.into());
+        }
+        let all = Value::Object(all);
+        if self.data[SKILLS_OFF] == all {
+            return;
+        }
+        if let Some(data) = self.save(SKILLS_OFF, &label, |c| c.set_setting(ID, SKILLS_OFF, all), cx) {
+            self.data = data;
+        }
+    }
+    fn ngsp_skills(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let p = self.colors;
+        let chosen = self.ngsp_class();
+        let mut classes = self.fps_wrap();
+        for class in CLASSES {
+            let off = skills(class).iter().filter(|(skill, _)| is_off(&self.data, class, *skill)).count();
+            let label = if off == 0 { class.to_owned() } else { format!("{class} ({off} off)") };
+            classes = classes.child(self.push_button(
+                format!("ngsp.class.{class}"),
+                label,
+                class == chosen,
+                false,
+                move |view, _| view.selected_class = Some(class.into()),
+                cx,
+            ));
+        }
+        let list = skills(chosen);
+        let mut rows = div().flex().flex_col().gap(px(p.pick(6., 2.)));
+        for three in list.chunks(3) {
+            let mut row = div().flex().gap(px(28.));
+            for column in 0..3 {
+                let mut cell = div().flex_1().flex_basis(px(0.)).min_w_0().flex().items_center().gap(px(10.));
+                if let Some(&(skill, name)) = three.get(column) {
+                    let on = !is_off(&self.data, chosen, skill);
+                    cell = cell
+                        .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(self.on_button(
+                            format!("ngsp.skill.{chosen}.{skill}"),
+                            on,
+                            false,
+                            move |view, cx| {
+                                let label = format!("{name} is {}", if on { "off" } else { "on" });
+                                view.switch_skills(chosen, &[skill], !on, label, cx);
+                            },
+                            cx,
+                        ));
+                }
+                row = row.child(cell);
+            }
+            rows = rows.child(row);
+        }
+        let off = list.iter().filter(|(skill, _)| is_off(&self.data, chosen, *skill)).count();
+        let mut all = self.fps_wrap();
+        for (key, label, on, done) in
+            [("ngsp.all.on", "Turn All On", true, off == 0), ("ngsp.all.off", "Turn All Off", false, off == list.len())]
+        {
+            all = all.child(self.push_button(
+                key.into(),
+                label.into(),
+                false,
+                done,
+                move |view, cx| {
+                    let every: Vec<_> = skills(chosen).into_iter().map(|(skill, _)| skill).collect();
+                    let label = format!("All {chosen} skills are {}", if on { "on" } else { "off" });
+                    view.switch_skills(chosen, &every, on, label, cx);
+                },
+                cx,
+            ));
+        }
+        vec![
+            self.fps_card("Skills for Each Class", "Pick a class, then choose which of its skills NGSP plays right away.")
+                .child(classes)
+                .into_any_element(),
+            self.pot_card(false)
+                .gap(px(10.))
+                .py(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(p.pick(16., 17.)))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("{chosen} Skills")),
+                                )
+                                .child(self.fps_small("A skill that is off waits for the server, as if NGSP was off. Turn one off if it acts up. It counts from your next press.")),
+                        )
+                        .child(all),
+                )
+                .child(rows)
+                .children(self.pot_note(SKILLS_OFF, cx))
+                .into_any_element(),
+        ]
+    }
     pub(super) fn ngsp_section(
         &self,
         on: bool,
@@ -65,7 +185,10 @@ impl SettingsWindow {
             .py(px(12.))
             .children(self.pot_note(camera::SERVER_WAIT.key, cx))
             .into_any_element(),
-            self.fps_card("Warrior Skills", "Other classes aren't changed by this.")
+        ];
+        cards.extend(self.ngsp_skills(cx));
+        cards.extend([
+            self.fps_card("Warrior Combos", "Other classes aren't changed by this.")
                 .child(self.fps_switches(SKILLS, cx))
                 .children(SKILLS.iter().filter_map(|(key, ..)| self.pot_note(key, cx)))
                 .into_any_element(),
@@ -82,7 +205,7 @@ impl SettingsWindow {
                 .children(self.pot_note(camera::PARRY_WAIT.key, cx))
                 .into_any_element(),
             self.play_card("In the Toolbox chat channel, type \"ngsp off\" or \"ngsp on\" to turn NGSP off or on. Type \"ngping\" to see your ping. For Warriors, \"wch\", \"wbr\" and \"ngpot\" show how the switches above are doing."),
-        ];
+        ]);
         if !on {
             cards.insert(0, self.mod_off(if by_chat {
                 "NGSP is off. To turn it on, type \"ngsp on\" in the Toolbox chat channel, or stop Toolbox and use My Mods."
@@ -116,10 +239,55 @@ mod tests {
         }
     }
 
+    /// Files from before the skill switches keep everything they have.
+    #[cfg(feature = "ui-verify")]
+    #[test]
+    fn older_settings_files_can_turn_skills_off() -> anyhow::Result<()> {
+        let old = json!({"enabled":false,"serverTimeout":225,"notifications":true,"warriorChainGuard":true});
+        let mut page = page_test::Page::open_with("ngsp_100", "config.json", 2400., |file| Ok(std::fs::write(file, old.to_string())?))?;
+        assert_eq!(page.saved(), old);
+        page.click("ngsp.skill.Warrior.1");
+        assert_eq!(page.error(), None);
+        let saved = page.saved();
+        assert_eq!(saved[SKILLS_OFF], json!({"Warrior":[1]}));
+        for (key, value) in old.as_object().unwrap() {
+            assert_eq!(&saved[key], value, "{key}");
+        }
+        page.close()
+    }
+
+    #[cfg(feature = "ui-verify")]
+    #[test]
+    fn every_class_has_a_switch_for_each_skill() -> anyhow::Result<()> {
+        let mut page = page_test::Page::open("ngsp_100", 2000.)?;
+        for class in CLASSES {
+            page.click_saves_nothing(&format!("ngsp.class.{class}"));
+            let list = skills(class);
+            assert!(list.len() > 10, "{class}");
+            for (skill, name) in &list {
+                assert!(page.shows(&format!("ngsp.skill.{class}.{skill}")), "{class} {name}");
+            }
+            let first = list[0].0;
+            let key = format!("ngsp.skill.{class}.{first}");
+            page.click_changes(&key, |saved| saved[SKILLS_OFF][class] = json!([first]));
+            page.click_changes(&key, |saved| { saved[SKILLS_OFF].as_object_mut().unwrap().remove(class); });
+            page.click_saves_nothing("ngsp.all.on");
+        }
+        // One class doesn't change another.
+        page.click("ngsp.all.off");
+        page.click("ngsp.class.Lancer");
+        page.click("ngsp.skill.Lancer.1");
+        let every: Vec<_> = skills("Valkyrie").into_iter().map(|(skill, _)| skill).collect();
+        assert_eq!(page.saved()[SKILLS_OFF], json!({"Lancer":[1],"Valkyrie":every}));
+        page.click_saves_nothing("ngsp.class.Valkyrie");
+        page.click_changes("ngsp.all.on", |saved| saved[SKILLS_OFF] = json!({"Lancer":[1]}));
+        page.close()
+    }
+
     #[cfg(feature = "ui-verify")]
     #[test]
     fn clicking_the_page_saves_every_setting() -> anyhow::Result<()> {
-        let mut page = page_test::Page::open("ngsp_100", 1400.)?;
+        let mut page = page_test::Page::open("ngsp_100", 2400.)?;
         page.click_switches(SWITCHES);
         page.click_switches(SKILLS);
         page.click_switches(POTIONS);
@@ -152,7 +320,7 @@ mod tests {
         // The page covers every setting. The mod's own On switch is in My Mods.
         // The diagnostics are only for finding mistakes: "ngdiag" in chat.
         let dials = [wait, camera::WALTZ_WAIT.key, camera::PARRY_WAIT.key];
-        let missing = page.missing(|key| dials.contains(&key) || [SWITCHES, SKILLS, POTIONS].concat().iter().any(|(name, ..)| *name == key));
+        let missing = page.missing(|key| dials.contains(&key) || key == SKILLS_OFF || [SWITCHES, SKILLS, POTIONS].concat().iter().any(|(name, ..)| *name == key));
         assert_eq!(missing, ["enabled", "warriorDiagnostics"]);
         page.close()
     }

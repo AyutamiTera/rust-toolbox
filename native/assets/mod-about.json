@@ -20,7 +20,7 @@
   "broker-checker": "Finds weapons and armor with the support options you want in a broker search.",
   "broker-watcher": "Searches the Trade Broker for the items you want and tells you when one is listed.",
   "camera-control": "Zoom out further, change your field of view and turn off camera shaking.",
-  "card-fusion": "Fuses your spare cards for you with a chat command.",
+  "card-fusion": "Fuses your spare cards for you, from a menu in the game or with a chat command.",
   "dynamic-day": "Changes the time of day and the weather you see.",
   "emulator-swapper": "Uses Ping Remover or NGSP, whichever you pick for each class.",
   "fps-utils": "Hides players, effects and other things to give you more FPS.",

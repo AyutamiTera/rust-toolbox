@@ -1506,13 +1506,18 @@
   },
   "card-fusion": {
     "files": {
-      "fusion.js": "ec18e16b1340522aae3ece1c34104ba298c5645f8dfe0bbd7f4fe95bd7030668",
-      "index.js": "dde1c28d76f49257ed1c624f3572d851f6db8b0b3a8103463910845dcbf52e74",
-      "protocol.js": "a585bb2544495a6126e2ba65ce65c74f337c5a010d9d87d4d3c598c3899e4de9"
+      "fusion.js": "f9901cf71b6f32ad9a04fb889d4d4e1ecf6deea008abd50220b328d2707b464d",
+      "index.js": "f1ebabd60123430b428213d8bc662de7e5f7b72f406a9f9abd19f0252e499f40",
+      "menu.js": "76f49afff3d30943529bf7ed2fe919a8e329bc60f4c5b04cd35a9814bccf6074",
+      "menu_ru.js": "008269c5a27c5f022e14a258218998835e666b8656476b1ffa142c49c89fc06c",
+      "messages.js": "ed60a2fa10c0ac7e250f4ed20637bdc154b4364338ce89314f17982dfd9661a8",
+      "protocol.js": "926ee54c041bbb211760d6c4e15646e99fcb50fb44e44c443925b512ef4d843b"
     },
     "options": {
       "cliName": "Card Fusion",
       "guiName": "Card Fusion",
+      "settingsVersion": 1,
+      "settingsFile": "config.json",
       "reloadable": false
     },
     "label": "Card Fusion",

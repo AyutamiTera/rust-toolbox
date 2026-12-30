@@ -2671,14 +2671,29 @@ fn card_fusion_waits_for_owned_contract_matching_results_and_updated_stacks() {
         assert_eq!(sent[0].0,name);sent[0].1.clone()
     }
     let temp=tempfile::tempdir().unwrap();
-    let time=Arc::new(AtomicU64::new(0));let Some(mut s)=session(temp.path(),"card-fusion",time.clone()) else { return; };
+    let time=Arc::new(AtomicU64::new(0));let keyboard=Arc::new(support::InputRecorder::default());
+    let Some(mut s)=session_input(temp.path(),"card-fusion",time.clone(),Some(keyboard.clone())) else { return; };
+    fn menus(s:&mut ModSession)->Vec<String>{
+        let d=&mut s.connection().dispatch;
+        let sent=std::mem::take(&mut d.emitted_packets);
+        let code=d.opcode_for_name("S_ANNOUNCE_UPDATE_NOTIFICATION").unwrap();
+        sent.into_iter().filter(|p|p.opcode==code).map(|p|{
+            let fields=d.parse_packet("S_ANNOUNCE_UPDATE_NOTIFICATION",Some(1),&p.data).unwrap();
+            toolbox_native::game_model::packet(&fields)["body"].as_str().unwrap().to_owned()
+        }).collect()
+    }
+    let saved=||->Value{serde_json::from_slice::<Value>(&fs::read(temp.path().join("modules/card-fusion/config.json")).unwrap()).unwrap()["data"].clone()};
+    keyboard.latest().event("^!f6",true);s.tick().unwrap();
+    assert!(menus(&mut s).is_empty(),"The menu is for characters in the game");
+    keyboard.latest().event("^!f6",false);
     assert!(s.execute("fuse").unwrap());assert!(outgoing(&mut s).is_empty());
     packet(&mut s,"S_LOGIN",14,json!({"gameId":111,"name":"Hero","templateId":10101,"alive":true}));
     packet(&mut s,"S_SPAWN_ME",3,json!({"alive":true}));
     let ids=[301001u32,301002,301003,301004,341034,301005,301006];
+    let gold=std::cell::Cell::new(50_000_000u64);
     let stock=|s:&mut ModSession,count:u64|{
         let items:Vec<_>=ids.iter().enumerate().map(|(slot,id)|json!({"id":id,"dbid":9007199254742000u64+slot as u64,"slot":slot,"amount":if slot>=4{99}else{count}})).collect();
-        packet(s,"S_ITEMLIST",4,json!({"gameId":111,"container":0,"pocket":0,"size":50,"numPockets":1,"first":true,"lastInBatch":true,"items":items}));
+        packet(s,"S_ITEMLIST",4,json!({"gameId":111,"container":0,"pocket":0,"size":50,"numPockets":1,"first":true,"lastInBatch":true,"items":items,"money":gold.get()}));
     };
     let cards:Vec<_>=ids.iter().map(|id|json!({"cardId":id,"cardCount":if *id==301006{19}else{20}})).collect();
     stock(&mut s,3);packet(&mut s,"S_CARD_DATA",1,json!({"gameId":111,"cards":cards}));
@@ -2688,6 +2703,36 @@ fn card_fusion_waits_for_owned_contract_matching_results_and_updated_stacks() {
     packet(&mut s,"S_REGISTER_CARD",1,json!({"cardId":301006,"count":18}));
     assert!(outgoing(&mut s).is_empty());
     s.execute("fuse 2").unwrap();assert!(outgoing(&mut s).is_empty());
+    // The menu opens with the hotkey, which can be changed.
+    for key in ["^!f6","!f7"] {
+        keyboard.latest().event(key,true);s.tick().unwrap();
+        let shown=menus(&mut s);assert_eq!(shown.len(),1,"{key}");
+        assert!(shown[0].contains("admincommand:/@fuse 1;"));
+        keyboard.latest().event(key,false);
+        s.execute("cardfusion hotkey alt+f7").unwrap();
+    }
+    keyboard.latest().event("^!f6",true);s.tick().unwrap();assert!(menus(&mut s).is_empty());
+    keyboard.latest().event("^!f6",false);
+    assert_eq!(saved()["hotkey"],"Alt+F7");
+    // A link in chat puts a card on the list of cards that are never fused.
+    s.execute("cardfusion bl add <a>1#301001@5@Hero</a>").unwrap();
+    assert_eq!(saved()["blacklist"]["301001"],true);
+    // The check is on at first: a card that isn't complete can't be used, and three are left.
+    s.execute("fuse").unwrap();assert!(outgoing(&mut s).is_empty());
+    s.execute("fuse collection").unwrap();assert_eq!(saved()["collectionCheck"],false);
+    s.execute("fuse").unwrap();one(&mut s,"C_REQUEST_CONTRACT");
+    packet(&mut s,"S_REJECT_CONTRACT",1,json!({"type":103}));
+    s.execute("fuse collection").unwrap();assert_eq!(saved()["collectionCheck"],true);
+    s.execute("fuse").unwrap();assert!(outgoing(&mut s).is_empty());
+    s.execute("cardfusion bl remove <a>1#301001@5@Hero</a>").unwrap();
+    assert!(saved()["blacklist"].get("301001").is_none());
+    for command in ["cardfusion","cardfusion debug","cardfusion debug 3","cardfusion debug gold","cardfusion bl list"] {
+        s.execute(command).unwrap();
+    }
+    // One rare fusion costs 5,000 gold.
+    gold.set(49_999_999);stock(&mut s,3);
+    s.execute("fuse").unwrap();assert!(outgoing(&mut s).is_empty());
+    gold.set(50_000_000);stock(&mut s,3);outgoing(&mut s);
     s.execute("fuse").unwrap();let open=one(&mut s,"C_REQUEST_CONTRACT");assert_eq!(open["type"],103);
     assert!(!packet(&mut s,"S_REPLY_REQUEST_CONTRACT",1,json!({"type":103})));
     assert!(!packet(&mut s,"S_REQUEST_CONTRACT",1,json!({"type":103,"id":91,"senderId":111,"recipientId":0})));
@@ -2702,6 +2747,7 @@ fn card_fusion_waits_for_owned_contract_matching_results_and_updated_stacks() {
     }
     action["remaining"]=json!(1);packet(&mut s,ACK,1,action);
     let mut request=one(&mut s,START);assert_eq!(request["option"],5);
+    s.execute("fuse collection").unwrap();assert_eq!(saved()["collectionCheck"],true,"Not while it fuses");
     let mut unrelated=request.clone();unrelated["contractId"]=json!(92);
     assert!(packet(&mut s,RESULT,1,unrelated));assert!(outgoing(&mut s).is_empty());
     request["remaining"]=json!(0);request["rewardCardId"]=json!(301050);request["rewardAmount"]=json!(1);

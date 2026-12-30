@@ -449,6 +449,10 @@ impl SettingsWindow {
                 Some((class, fields)) => (classes, Some(class), logged_in, fields),
                 None => (classes, None, logged_in, Value::Null),
             }
+        } else if id == "ngsp_100" {
+            // Starts with the skills of the class that is being played.
+            let class = controller.lock().unwrap().logged_in_class().map(str::to_owned);
+            (Vec::new(), class, None, Value::Null)
         } else {
             (Vec::new(), None, None, Value::Null)
         };
