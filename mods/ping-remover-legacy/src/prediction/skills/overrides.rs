@@ -114,26 +114,66 @@ pub fn apply(tables: &Tables, job: u32, menma: bool) -> Result<()> {
             }
         }
         2 => {
-            for id in [270100, 270130, 270131, 270140, 270141, 270142] {
-                if tables.info(id).is_none() {
-                    continue;
-                }
-                tables.edit(id, |skill| {
-                    if !truth(&skill["abnormalityConsume"]) {
-                        skill["abnormalityConsume"] = json!({});
+            // Do NOT inject a 990ms noTimer consume of 301604 onto Savage Strike:
+            // abnormality 301604 (Backstabbing Savage Strike) lasts 5000ms on Patch 100
+            // and is already tracked and refreshed accurately by abnormality.rs. An
+            // uncancellable 990ms consume timer from hit 1 stripped 301604 locally mid-OHS-chain.
+            if tables.info(121101).is_some() {
+                tables.edit(121101, |skill| append_chain(skill, "27", 42))?;
+            }
+            if tables.info(270130).is_some() {
+                tables.edit(270130, |skill| {
+                    for key in ["8", "23", "24", "25"] {
+                        append_chain(skill, key, 30)?;
                     }
-                    if !truth(&skill["abnormalityConsume"]["end"]) {
-                        skill["abnormalityConsume"]["end"] = json!([]);
-                    }
-                    array(&mut skill["abnormalityConsume"]["end"])?
-                        .push(json!({"id":301604,"delay":990,"fixed":true,"noTimer":true}));
                     Ok(())
                 })?;
             }
-            tables.edit(121101, |skill| {
-                array(&mut skill["chains"]["27"])?.push(json!(42));
-                Ok(())
-            })?;
+            for id in tables.ids().into_iter().filter(|id| id / 10000 == 8) {
+                match id % 100 {
+                    0 => {
+                        let fast_id = id + 30;
+                        if tables.info(fast_id).is_some() {
+                            let level = (id / 100) % 100;
+                            tables.edit(id, |skill| {
+                                if !truth(&skill["abnormalityRedirect"]) {
+                                    skill["abnormalityRedirect"] = json!([]);
+                                }
+                                let redirects = array(&mut skill["abnormalityRedirect"])?;
+                                if !redirects
+                                    .iter()
+                                    .any(|entry| entry["id"].as_u64() == Some(301604))
+                                {
+                                    redirects.push(json!({"id": 301604, "skill": fast_id}));
+                                }
+                                if !skill["connectSkills"].is_object() {
+                                    skill["connectSkills"] = json!({});
+                                }
+                                skill["connectSkills"]["8-30"] = json!(level);
+                                Ok(())
+                            })?;
+                        }
+                    }
+                    30 => {
+                        tables.edit(id, |skill| {
+                            if !truth(&skill["abnormalityRedirectToMe"]) {
+                                skill["abnormalityRedirectToMe"] = json!([]);
+                            }
+                            let to_me = array(&mut skill["abnormalityRedirectToMe"])?;
+                            if !to_me.iter().any(|entry| entry.as_u64() == Some(301604)) {
+                                to_me.push(json!(301604));
+                            }
+                            if skill.get("fixedSpeed") == Some(&json!(true)) {
+                                if let Some(obj) = skill.as_object_mut() {
+                                    obj.remove("fixedSpeed");
+                                }
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    _ => {}
+                }
+            }
         }
         12 => {
             for id in tables.ids() {

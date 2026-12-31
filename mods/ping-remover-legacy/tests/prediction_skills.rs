@@ -62,6 +62,7 @@ fn frame(job: u32, case: &Value, now: u64) -> Frame {
         ping_avg: scalar("pingAvg", scalar("ping", 50.)),
         patch: overrides["patch"].as_u64().unwrap_or(100) as u32,
         toolbox: true,
+        easy_ohs: false,
         cooldown: Arc::new(move |_, _| Ok(cooldown)),
         crowd_control: Arc::new(move |_| Ok(crowd)),
         shield_counter: Arc::new(move |_| shield),

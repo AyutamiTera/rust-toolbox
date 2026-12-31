@@ -142,6 +142,7 @@ impl Bindings {
             ping_avg: self.ping.avg(),
             patch: self.patch,
             toolbox: true,
+            easy_ohs: self.settings.easy_ohs(),
             cooldown: self
                 .cooldown_fn
                 .get()

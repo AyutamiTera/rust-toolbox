@@ -1613,7 +1613,21 @@ impl Core {
         let data = cached(data);
         {
             let mut state = self.state.lock().unwrap();
-            for id in [skill_id, skill_id / 10000] {
+            let mut ids = vec![skill_id, skill_id / 10000];
+            if crest {
+                let family = skill_id / 10000;
+                if family != 0 {
+                    for &existing in state.cooldown_fast.keys().chain(state.server_fast.keys()) {
+                        if existing != skill_id
+                            && existing / 10000 == family
+                            && !ids.contains(&existing)
+                        {
+                            ids.push(existing);
+                        }
+                    }
+                }
+            }
+            for id in ids {
                 state.cooldowns.insert(id, data.clone());
                 state.cooldown_fast.insert(id, fast);
                 if !fake {

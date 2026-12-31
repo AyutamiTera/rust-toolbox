@@ -547,7 +547,57 @@ impl Evaluate<'_> {
                             .is_some_and(|c| c.abnormality_redirect_to_me_ids.contains(&abnorm_id_val));
                         if to_me {
                             let age = self.now as f64 - stage_time;
-                            if age >= 500. {
+                            if job == 2 && base == 8 && abnorm_id_val == 301604 {
+                                let hit_floor = current_ref
+                                    .and_then(|c| c.targeting.first().copied())
+                                    .map_or(606., |t| t.max(606.));
+                                let effective_cancel = if pending >= 0. {
+                                    pending.max(hit_floor)
+                                } else {
+                                    hit_floor
+                                };
+                                let can_ohs_cancel =
+                                    cancels.pending(elapsed) && elapsed >= effective_cancel;
+                                if self.frame.easy_ohs {
+                                    if can_ohs_cancel {
+                                        let cancel_time =
+                                            ((elapsed - effective_cancel - self.wiggle()) / speed)
+                                                .floor()
+                                                - 1.;
+                                        plan.time = Some(minimum(plan.time.unwrap(), cancel_time));
+                                        plan.kind = Some(4);
+                                        plan.flags.insert("chain", true);
+                                        // Use the 1ms conversion pair whenever the server could
+                                        // still be inside its 500ms self-redirect lock on arrival.
+                                        let lock_margin = 500.
+                                            + self.frame.ping_avg.max(0.)
+                                            + self.frame.jitter.max(0.)
+                                            + 60.;
+                                        if age < lock_margin {
+                                            plan.flags.insert("easyOhs", true);
+                                        }
+                                    } else {
+                                        force = true;
+                                    }
+                                } else if age >= 500. && can_ohs_cancel {
+                                    let cancel_time =
+                                        ((elapsed - effective_cancel - self.wiggle()) / speed)
+                                            .floor()
+                                            - 1.;
+                                    plan.time = Some(minimum(
+                                        plan.time.unwrap(),
+                                        minimum(age - 501., cancel_time),
+                                    ));
+                                } else if age < 500. && window {
+                                    requested = original;
+                                    plan.time = Some(calculate(pending)?);
+                                    plan.kind = Some(6);
+                                    plan.code = Some(666);
+                                    plan.flags.shift_remove("chain");
+                                } else {
+                                    force = true;
+                                }
+                            } else if age >= 500. {
                                 plan.time = Some(minimum(plan.time.unwrap(), age - 501.));
                             } else if window {
                                 requested = original;
