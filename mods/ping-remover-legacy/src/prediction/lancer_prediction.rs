@@ -48,6 +48,10 @@ struct Cast {
     ended: bool,
     invalid: bool,
     rejected: bool,
+    /// The server refused it, but not yet all of its repeats.
+    refused: bool,
+    /// Where the player stood when it started.
+    start: Option<toolbox_core::Vec3>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,7 +100,103 @@ impl Prediction {
             ended: false,
             invalid: false,
             rejected: false,
+            refused: false,
+            start: None,
         });
+    }
+
+    pub fn starts_at(&mut self, local: u32, start: Option<toolbox_core::Vec3>) {
+        if let Some(cast) = self.casts.iter_mut().rfind(|c| c.local == local) {
+            cast.start = start;
+        }
+    }
+
+    pub fn start_of(&self, local: u32) -> Option<toolbox_core::Vec3> {
+        self.casts.iter().find(|c| c.local == local)?.start
+    }
+
+    /// The unanswered casts that a refusal may be about, each only once: local ID and when sent.
+    pub fn refuse(&mut self, now: u64, skill: u32) -> Vec<(u32, u64)> {
+        self.prune(now);
+        self.casts
+            .iter_mut()
+            .filter(|c| {
+                c.server.is_none()
+                    && !c.invalid
+                    && !c.refused
+                    && c.request / 10000 == skill / 10000
+            })
+            .map(|c| {
+                c.refused = true;
+                (c.local, c.sent)
+            })
+            .collect()
+    }
+
+    /// Give up on a refused cast. What was chained from it has an answer of its own coming. True
+    /// when it is still on screen.
+    pub fn drop_refused(&mut self, local: u32, current: u32) -> bool {
+        let Some(cast) = self.casts.iter_mut().find(|c| c.local == local && c.server.is_none())
+        else {
+            return false;
+        };
+        cast.invalid = true;
+        cast.rejected = true;
+        local == current
+    }
+
+    /// Whether the server accepted the cast shown as `local`.
+    pub fn accepted(&self, local: u32) -> bool {
+        self.casts.iter().any(|c| c.local == local && c.server.is_some())
+    }
+
+    /// Like [`Self::stage`], for casts of one skill that may overlap: the server answers in the
+    /// order they were sent. `same` says whether a shown skill looks like the one it plays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_in_order(
+        &mut self,
+        now: u64,
+        skill: u32,
+        server: u32,
+        current: u32,
+        in_action: bool,
+        server_speed: Option<f64>,
+        same: &dyn Fn(u32) -> bool,
+    ) -> Stage {
+        self.prune(now);
+        if self.casts.iter().any(|c| c.server == Some(server)) {
+            return Stage::Predicted;
+        }
+        let waits = |c: &Cast| {
+            !c.rejected
+                && c.server.is_none()
+                && c.previous_server != server
+                && c.request / 10000 == skill / 10000
+        };
+        let open: Vec<usize> = (0..self.casts.len()).filter(|&i| waits(&self.casts[i])).collect();
+        let exact = open.iter().copied().find(|&i| self.casts[i].skill == skill);
+        let Some(index) = exact.or_else(|| open.first().copied().filter(|_| open.len() == 1)) else {
+            return if open.is_empty() {
+                self.stage(now, skill, server, current, in_action, server_speed)
+            } else {
+                Stage::Unknown
+            };
+        };
+        // What was sent before it got no answer, and won't get one any more.
+        for &earlier in open.iter().filter(|&&i| i < index) {
+            self.casts[earlier].invalid = true;
+            self.casts[earlier].rejected = true;
+        }
+        let cast = &mut self.casts[index];
+        cast.server = Some(server);
+        if !same(cast.skill) || cast.invalid {
+            return if self.invalidate(index, current) { Stage::Correct } else { Stage::Predicted };
+        }
+        if in_action && cast.local == current && speed_differs(cast.speed, server_speed) {
+            cast.speed = server_speed;
+            return Stage::Speed;
+        }
+        Stage::Predicted
     }
 
     // Some locally failed inputs are still forwarded by the generic emulator.
