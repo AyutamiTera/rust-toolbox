@@ -1,9 +1,12 @@
-# No-More-Motes
+# No More Motes
 
-Tired of mass farming low/mid tier iod bams only to have your game lag and freezing due to the amount of hp/mp motes?
+Hides HP and MP motes on the ground, which cause lag.
 
-Well not anymore!
+## Commands
 
-Wow... that was cringy, anyways `!nmm`(or just `nmm` if in proxy chat) toggles the module on or off, by default its on
+| Type this | What it does |
+| --- | --- |
+| `/8 nmm` | Turns it on or off |
+| `/8 nmm mystic` | Also hides the motes of Mystics, or shows them again |
 
-Added a mode to block mystic motes, togglable with `!nmm mystic` or just `nmm mystic` if in proxy chat
+Made by Snug. Rebuilt in Rust for Rust Toolbox.

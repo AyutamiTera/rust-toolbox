@@ -1,17 +1,15 @@
-# Anti-Bodyblock
+# Anti Bodyblock
 
-Tired of being bodyblocked by your party members ?
-Well use this thing.
+Lets you walk through party members, so they can't block your way.
 
-## Usage (enabled by default):
-type in chat /8 bb
-after everyone is inside the dungeon or whatever, 10/10 instructions no one gonna read.
+## Commands
 
-Barely tested mod.
+| Type this | What it does |
+| --- | --- |
+| `/8 bb` | Turns it on or off |
 
+## Good to know
 
-want to support my awful mods?
+- If someone still blocks you, wait until everyone is inside the dungeon, then turn it off and on again.
 
-https://ko-fi.com/G2G372NE
-
-can't even make a proper button
+Made by Fruit. Rebuilt in Rust for Rust Toolbox.

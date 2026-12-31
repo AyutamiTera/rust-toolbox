@@ -1,9 +1,23 @@
 # TCC
 
-TERA Custom Cooldowns 1.4.166 by Foglio, rewritten in Rust. It puts its own windows over the game: cooldowns, class window, buffs, boss HP, party, chat, party finder, dashboard, notifications and more.
+New windows over the game: cooldowns, buffs, boss HP, party, chat, party finder, notifications and more.
 
-It is off at first. Turn it on in My Mods, then start TERA. The windows show up once you are in game.
+## How to use it
 
-TCC replaces the game's own windows for the parts you use. If you turn a window on or off in TCC's settings, the game's own window follows the next time TERA starts.
+1. Turn it on in My Mods.
+2. Start TERA. The windows show up once you are in the game.
+3. Press **Mod settings** to choose the windows you want.
 
-Your settings and characters are saved in this folder. To bring them over from the old TCC, copy its `tcc-settings.json` and `resources/config` here while the Toolbox is closed.
+## Commands
+
+| Type this | What it does |
+| --- | --- |
+| `/8 tcc notify Title Message` | Shows a test notification |
+| `/8 tcc debug` | Writes more on the Log page, to find a mistake |
+
+## Good to know
+
+- TCC replaces the game's own windows for the parts you use. If you turn a window on or off, the game's own window follows the next time TERA starts.
+- To bring your settings over from the old TCC, close the Toolbox and copy its `tcc-settings.json` and `resources/config` to this mod's folder.
+
+TERA Custom Cooldowns 1.4.166 by Foglio. Rebuilt in Rust for Rust Toolbox.

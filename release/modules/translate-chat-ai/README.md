@@ -4,13 +4,21 @@ Translates TERA's chat while you play, with free translation sites or with AI.
 
 It is a different mod from Translate Chat. You can use either one. Don't turn on both, or messages are translated twice.
 
-## Start
+## How to use it
 
 1. Get it in **Get Mods**. It is on right away and uses Google, so you need no account.
-2. Open its settings: click **Settings** next to it in My Mods, or type `tai` in the Toolbox chat channel.
+2. Type `/8 tai`, or press **Mod settings**.
 3. Pick your language under **Chat You Read**.
 
 **Chat You Send** is on from the start and translates what you type to English. Pick another language there, or turn it off.
+
+## Commands
+
+| Type this | What it does |
+| --- | --- |
+| `/8 tai` | Opens the settings |
+
+You can also type `translateai` instead of `tai`.
 
 ## Who can translate
 
@@ -29,6 +37,4 @@ To use your own key, open **Your Services**, pick the service, paste the key and
 - If no service can translate what you type, the message is not sent and you are told why.
 - TERA's font can't show the letters of every language.
 
-## Credits
-
-Made by hyacinth: [translate-chat-ai](https://github.com/mods-for-me/translate-chat-ai). Rewritten in Rust for Rust Toolbox. See [LICENSE](LICENSE).
+Made by hyacinth: [translate-chat-ai](https://github.com/mods-for-me/translate-chat-ai). Rebuilt in Rust for Rust Toolbox. See [LICENSE](LICENSE).

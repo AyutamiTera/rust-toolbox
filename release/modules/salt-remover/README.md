@@ -1,25 +1,19 @@
-## Salt-remover
+# Salt Remover
 
-Simple mod which can remove annoying messages:
+Hides annoying messages in the game, such as:
 
-* item used
-* Item removed
-* Player received <X> from <Y>
-* Player enchanted <X>
-* Enchant failed
-* You cannot use this skill
-* Your party member ressurected
-* Your party member die
-* Fish catch
+- Item used, or item removed
+- Items that other players got or enchanted
+- Your enchant failed
+- You cannot use this skill
+- A party member died or is alive again
+- Fishing rewards
+- Guild quest messages
 
-## Commands:
+## Commands
 
-`/8 salt <subcommand>`
+| Type this | What it does |
+| --- | --- |
+| `/8 salt` | Turns it on or off |
 
-### Subcommands
-
-* `off` - disable Salt-remover. 
-    
-* `on` - enable Salt-remover. 
-
-* `state` - current state (enabled/disabled)
+Made by SaltyMonkey. Rebuilt in Rust for Rust Toolbox.

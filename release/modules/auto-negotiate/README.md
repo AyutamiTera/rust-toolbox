@@ -1,12 +1,15 @@
-Auto-negotiate
+# Auto Negotiate
 
-Automatically accepts or declines Trade Broker negotiations. 
+Accepts or declines broker offers for you.
 
-Settings can be configured by editing `index.js` (after disabing auto-update in module.json file)
+## Commands
 
+| Type this | What it does |
+| --- | --- |
+| `/8 nretry` | Tries the last offer again |
 
-Changes of this version:
+## Good to know
 
-new command `nretry` - retries last suggested deal  
+- It answers offers by itself while it is on. Turn it off in My Mods if you want to answer them yourself.
 
-at ur owned risk Notfuse#8963
+Made by Midoriykawa. Rebuilt in Rust for Rust Toolbox.

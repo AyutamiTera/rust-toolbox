@@ -1,39 +1,24 @@
-# Dynamic day
+# Dynamic Day
 
-Dynamic day is simple Tera Toolbox module which adds a dynamic environment to Tera Online based on the player’s local or server time.
+Changes the time of day and the weather you see. Only you see it.
 
-## Installation
+## How to use it
 
-Manual installation:
-- Create a folder called `dynamic-day` in `<tera-toolbox>/mods`, download current repository and place it in created folder
-
-Automatic installation 2:
-- Open Tera Toolbox, open `Get More Mods` tab and install it as simple mod.
-
-## Usage
-
-Working out of box. By default player local time will be used. 
+It follows the clock of your PC at first. To always have the same time of day, type `/8 dn type static`, then for example `/8 dn day night`.
 
 ## Commands
 
-/8 dn type <type> (local, server or static) - change type of time change, static means you want configure mod to use one desired day part, as example night 
+| Type this | What it does |
+| --- | --- |
+| `/8 dd ui` | Opens the settings |
+| `/8 dn on` | Turns it on |
+| `/8 dn off` | Turns it off |
+| `/8 dn type local` | Follows the clock of your PC |
+| `/8 dn type server` | Follows the clock of the server |
+| `/8 dn type static` | Always the same time of day |
+| `/8 dn day night` | The time of day for `static`: `night`, `morning`, `day` or `evening` |
+| `/8 dn day night-weather` | The same with weather. This works for all four |
+| `/8 dn weather` | Turns weather on or off |
+| `/8 dn roll` | Another look for the same time of day |
 
-/8 dn day <day part> (night, night-weather, morning, morning-weather, day, day-weather or evening, evening-weather) - setup current day part
-
-/8 dn roll - change current aero randomly to next for current day part
-
-/8 dn weather - disable/enable weather usage from next aero switch
-
-
-## Settings
-
--	"timeType": "local" or "server" - aero based on local time or server
--	"updateTryDelay": 1800000 - aero change try delay (30mins by default, value in milliseconds)
--	"delayAtSpawn": 3000 - fix for broken aero with slow pcs
--	"transitionTime": 5 - switch abstract value (no clue what is dat, 1 is fast, 10 is slow :) )
-
-## Credits 
-
-- Beng - for hard work and effects test for this mod.
-
-- [HugeDong69](https://github.com/codeagon) original idea in past
+Made by [SaltyMonkey](https://github.com/SaltyMonkey), with help from Beng and [HugeDong69](https://github.com/codeagon). Rebuilt in Rust for Rust Toolbox.

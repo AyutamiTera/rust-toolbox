@@ -324,6 +324,7 @@ impl ModIndex {
     }
 }
 
+mod guide;
 mod news;
 mod saved_features;
 mod store;
@@ -359,6 +360,8 @@ pub struct Launcher {
     day_busy: bool,
     day_focus: [FocusHandle; 13],
     tab: Tab,
+    /// The guide of a mod, in a window over My Mods.
+    guide: Option<Entity<guide::Guide>>,
     mod_settings_tab: Option<ModSettingsTab>,
     mod_settings_error: Option<String>,
     focus: FocusHandle,
@@ -851,6 +854,7 @@ impl Launcher {
             store: Default::default(),
             log_rows_cache: None,
             tab: Tab::Logs,
+            guide: None,
             mod_settings_tab: None,
             mod_settings_error: None,
             day_data,
@@ -1738,10 +1742,24 @@ impl Launcher {
                 }
             }
         };
+        self.guide = None;
         self.remember_mods_scroll();
         self.mod_settings_tab = Some(ModSettingsTab { id: id.into(), title: name, editor });
         self.tab = Tab::ModSettings;
         self.show_logger = false;
+        cx.notify();
+    }
+    /// Opens the guide of a mod over My Mods.
+    fn mod_guide(&mut self, id: &str, cx: &mut Context<Self>) {
+        let name = self.state.details.get(id).map_or(id, |detail| detail.name.as_str());
+        let Some(guide) = guide::Guide::of(id, name, cx) else { return };
+        let guide = cx.new(|_| guide);
+        cx.subscribe(&guide, |view, _, _: &gpui::DismissEvent, cx| {
+            view.guide = None;
+            cx.notify();
+        })
+        .detach();
+        self.guide = Some(guide);
         cx.notify();
     }
     fn finish_mod_settings_edit(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1909,7 +1927,7 @@ impl Launcher {
             }
         }
         self.tab = match page {
-            page if page == "mods" || page.starts_with("mods:") => Tab::Mods,
+            page if page == "mods" || page.starts_with("guide:") || page.starts_with("mods:") => Tab::Mods,
             page if page == "store" || page.starts_with("store:") => Tab::Store,
             "settings" => Tab::Settings,
             page if page.starts_with("update-") => Tab::Settings,
@@ -1938,6 +1956,10 @@ impl Launcher {
         #[cfg(feature = "ui-verify")]
         if let Some(id) = page.strip_prefix("mods:") {
             self.expanded_mod = self.state.modules.iter().map(|module| &module.id).find(|own| *own == id).cloned();
+        }
+        #[cfg(feature = "ui-verify")]
+        if let Some(id) = page.strip_prefix("guide:") {
+            self.mod_guide(id, cx);
         }
         #[cfg(feature = "ui-verify")]
         if page == "mods:busy" {

@@ -1,12 +1,26 @@
-# auto-banker
+# Auto Banker
 
-Automatically banks items that exist in both your bank and inventory with minimal set up
+Puts items in your bank for you if the bank already has some of them.
 
-# Commands
+## How to use it
 
-**/8 banker** | Toggles the module on/off (default off)
+Turn it on in My Mods, then open your bank. Your items go in by themselves.
 
-**/8 banker delay number** | Sets the amount of delay between each item banking in ms (default 150ms)
+Do you only want it now and then? Turn the automatic part off with `/8 banker`. Then open your bank and type `/8 ab` when you need it.
 
-**/8 banker bl add [chat linked item]** | Adds or removes an item from a blacklist with bl add/remove
-![](https://i.imgur.com/z6CvRGI.png)
+## Commands
+
+| Type this | What it does |
+| --- | --- |
+| `/8 ab` | Banks your items once, right now. Open your bank first. It also works while the automatic part is off |
+| `/8 banker` | Turns the automatic part on or off |
+| `/8 banker delay 150` | How long it waits between two items, in milliseconds. It is 150 at first |
+| `/8 banker bl add [item link]` | Never banks this item |
+| `/8 banker bl remove [item link]` | Banks this item again |
+
+## Good to know
+
+- To get an item link, hold Shift and left-click the item while you type.
+- It goes through all pages of the bank.
+
+Made by Snug, Prav and Seraph. Rebuilt in Rust for Rust Toolbox.

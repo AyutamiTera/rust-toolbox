@@ -300,3 +300,66 @@ fn pocket_only_and_manual_box_mode() {
     assert_eq!(h.used_items().len(), 1);
     assert!(h.runtime.errors().is_empty());
 }
+
+impl Harness {
+    /// The player uses an item from the bag.
+    fn use_item(&mut self, id: u32) {
+        self.send_packet("C_USE_ITEM", 3, json!({"gameId": 77u64, "id": id, "dbid": 1u64, "amount": 1}));
+    }
+    fn opened(&mut self, id: i32) -> usize {
+        self.used_items().iter().filter(|item| item.0 == id).count()
+    }
+}
+#[test]
+fn box_on_goes_on_with_the_next_box_until_box_off() {
+    let mut h = Harness::new();
+    h.send_inventory(&[(5001, 1), (5002, 2), (5003, 3)]);
+    h.command("box on");
+    for (id, left) in [(5001, vec![(5002, 2), (5003, 3)]), (5002, vec![(5003, 3)])] {
+        h.use_item(id);
+        h.advance(5_500);
+        assert_eq!(h.opened(id as i32), 1, "{id}");
+        h.send_inventory(&left);
+        h.advance(5_500);
+        h.advance(1);
+    }
+    h.command("box off");
+    h.use_item(5003);
+    h.advance(20_000);
+    assert_eq!(h.opened(5003), 0);
+    // Turning it off in the middle of a kind stops that one too.
+    h.command("box on");
+    h.use_item(5003);
+    h.advance(5_500);
+    h.command("box");
+    h.advance(20_000);
+    h.use_item(5003);
+    h.advance(20_000);
+    assert_eq!(h.opened(5003), 1);
+    assert!(h.runtime.errors().is_empty(), "{:?}", h.runtime.errors());
+}
+#[test]
+fn plain_box_still_stops_after_one_kind() {
+    let mut h = Harness::new();
+    h.send_inventory(&[(5001, 1), (5002, 2)]);
+    h.command("box");
+    h.use_item(5001);
+    h.advance(5_500);
+    h.send_inventory(&[(5002, 2)]);
+    h.advance(5_500);
+    h.advance(1);
+    h.use_item(5002);
+    h.advance(20_000);
+    assert_eq!((h.opened(5001), h.opened(5002)), (1, 0));
+    assert!(h.runtime.errors().is_empty(), "{:?}", h.runtime.errors());
+}
+#[test]
+fn box_on_ends_when_the_character_leaves() {
+    let mut h = Harness::new();
+    h.send_inventory(&[(5001, 1)]);
+    h.command("box on");
+    h.send_packet("S_RETURN_TO_LOBBY", 1, json!({}));
+    h.use_item(5001);
+    h.advance(20_000);
+    assert_eq!(h.opened(5001), 0);
+}

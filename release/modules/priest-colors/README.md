@@ -1,15 +1,21 @@
-# Priest Colors for Rust Toolbox
+# Priest Colors
 
-Gives the Priest's skill effects new colors. There are two looks to pick from in the mod's Settings:
+Gives the Priest's skill effects new colors.
 
-- Celestial Gold
-- Sakura Contrast
+## How to use it
 
-The look is read each time TERA starts. Close every TERA window, pick a look, then start TERA again.
-Only you see the new colors, and no game files are changed.
+1. Close every TERA window.
+2. Open **Mod settings** and pick a look: Celestial Gold or Sakura Contrast.
+3. Start TERA again. The look is read each time the game starts.
 
-If a game update changes the Priest's effects, the mod leaves the game's own colors alone until the
-mod is updated too.
+## Commands
 
-Made by Litok (version 0.1.5). Built into Rust Toolbox so it also works together with Ninja Skill
-Effects and TCC.
+This mod has no commands.
+
+## Good to know
+
+- Only you see the new colors, and no game files are changed.
+- If a game update changes the Priest's effects, you see the game's own colors until this mod is updated too.
+- It works together with Ninja Skill Effects and TCC.
+
+Made by Litok (version 0.1.5). Rebuilt in Rust for Rust Toolbox.

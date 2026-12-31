@@ -1,43 +1,25 @@
-# translate-chat
-translates incoming chat text into another language
+# Translate Chat
 
-# Requires Caali's proxy
-- https://discord.gg/maqBmJV
+Translates what other people write in chat, with Google Translate. It can also translate what you write.
 
-## Info
-- Default is translate text into English.
-- Uses Google Translate, so don't expect the translations to be 100% accurate.
-- Use language codes to set ('en' = English, 'es' = Spanish, etc.) [Click here](https://ctrlq.org/code/19899-google-translate-languages) for list of codes.
-- The in-game font may not support characters for all languages.
-- Translations take a second to process so if chat is getting spammed then incoming translated text may be out of order.
+## Commands
 
-## Usage
-### `translate`
-- Toggle off/on
-- Default is on
+| Type this | What it does |
+| --- | --- |
+| `/8 translate` | Turns it on or off |
+| `/8 translate target en` | The language you want to read. It is English at first |
+| `/8 translate source auto` | The language others write in. `auto` finds it out |
+| `/8 translate send es` | Translates what you write, here to Spanish |
+| `/8 translate send off` | Stops translating what you write. `on` starts it again |
 
-### `translate source (language)`
-- sets the source language. Default: auto
+## Languages
 
-### `translate target (language)`
-- sets the target language. Default: en
+Use the short code of a language: `en` English, `es` Spanish, `de` German, `fr` French, `ru` Russian, `pt` Portuguese, `tr` Turkish, `ja` Japanese, `ko` Korean.
 
-### `translate send (language)`
-- Use this to translate outgoing messages into another language.
+## Good to know
 
-## Changelog
-<details>
+- Your chat is sent to Google to translate it.
+- Translations are not always right, and the game can't show the letters of every language.
+- Don't turn on Translate Chat AI at the same time, or messages are translated twice.
 
-    1.0
-    - remove completely unresonable dependencies
-
-
-</details>
-
-# Credits
-- Original mod by teralove
-- Haku for refusing to fix this shit
-
----
-
-![Screenshot](https://i.imgur.com/JPngjxU.jpg)
+Made by teralove and Prav. Rebuilt in Rust for Rust Toolbox.

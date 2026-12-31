@@ -1,10 +1,14 @@
-loot
-===
-A TERA utility to auto loot the items on the ground, as soon as they drop or with a command.
+# Auto Loot
 
-## Commands:
-- **loot**
-  - Toggles loot.
+Picks up items on the ground for you.
 
-- **loot auto** 
-  - Toggles auto loot.
+## Commands
+
+| Type this | What it does |
+| --- | --- |
+| `/8 loot` | Turns the mod on or off |
+| `/8 loot auto` | Turns automatic pickup on or off |
+
+## Good to know
+
+- With automatic pickup off, it picks up what is around you when you pick up an item yourself.

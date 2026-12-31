@@ -1218,7 +1218,7 @@ mod edge;
 mod scythe;
 mod actions;
 mod key_capture;
-mod macro_page;
+pub(crate) mod macro_page;
 pub(crate) use key_capture::pressed_key;
 mod boss_cards;
 mod broker;
@@ -1237,7 +1237,7 @@ mod pinger;
 mod priest;
 #[cfg(all(test, feature = "ui-verify"))]
 mod page_test;
-mod scrollbar;
+pub(crate) mod scrollbar;
 mod swapper;
 mod translate;
 mod translate_ai;

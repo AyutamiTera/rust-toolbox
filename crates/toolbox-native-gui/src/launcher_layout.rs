@@ -457,6 +457,7 @@ impl Launcher {
             return;
         }
         self.remember_mods_scroll();
+        self.guide = None;
         self.tab = tab;
         self.mods_bell.ring();
         self.show_logger = false;
@@ -888,6 +889,7 @@ impl Render for Launcher {
             .flex()
             .child(self.sidebar(f, round, cx))
             .child(workspace)
+            .children(self.guide.clone().filter(|_| self.tab == Tab::Mods && !self.show_logger))
             .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
                 if view.slider_dragging && event.dragging() {
                     view.move_slider(event.position, cx);

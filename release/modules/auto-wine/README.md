@@ -1,17 +1,24 @@
-# Auto Wine — native Rust
+# Auto Wine
 
-Automatically uses Physical Wine (986420) or Magic Wine (986421) for your class during combat. Mystics also use wine during an active tracked boss fight while personally out of combat. The correct buff refreshes five seconds before expiry.
+Keeps your wine buff up while you fight. It picks Physical Wine or Magic Wine for your class.
 
-Keep wine in your bag or pockets. Item cooldowns, manual wine use, death, mounts and loading screens are respected.
+## How to use it
 
-Commands in Toolbox chat (`/8`):
+Turn it on in My Mods and keep wine in your bag or pockets. It drinks again five seconds before the buff ends.
 
-- `wine` or `wine status`: show status, inventory, buff time and next check.
-- `wine on` / `wine off`: enable or disable and save the choice.
-- `autowine` is an alias for `wine`.
+## Commands
 
-Settings: `config.json`, using `{"version":1,"data":{"enabled":true}}`. The same enabled setting is available through My Mods -> Auto Wine -> Settings. Stop the proxy before changing module settings in the launcher.
+| Type this | What it does |
+| --- | --- |
+| `/8 wine` or `/8 wine status` | Shows if it is on, how much wine you have and how long the buff lasts |
+| `/8 wine on` | Turns it on |
+| `/8 wine off` | Turns it off |
 
-This module is compiled into Rust Toolbox.exe. It uses no JavaScript runtime, updater, background worker or recurring polling loop. Its timer and listeners are removed on unload/disconnect.
+You can also type `autowine` instead of `wine`.
 
-Ported from https://github.com/pyureee/auto-wine, commit aad3854c8bd3b2e91cc4c230e13c05514b3f2233 (v1.2.0). Offline packet/timing parity passed; a live game test of this Rust port is still needed.
+## Good to know
+
+- It waits while you are dead, on a mount or in a loading screen.
+- For Mystics it also works in a boss fight while they are out of combat themselves.
+
+Rebuilt in Rust from <https://github.com/pyureee/auto-wine>.

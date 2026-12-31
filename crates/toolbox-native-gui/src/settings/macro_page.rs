@@ -64,7 +64,7 @@ fn finds(name: &str, typed: &str) -> bool {
     name.to_lowercase().contains(&typed.trim().to_lowercase())
 }
 /// Moves the keyboard to the next or previous button, but not out of `within`.
-fn step(within: &FocusHandle, back: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn step(within: &FocusHandle, back: bool, window: &mut Window, cx: &mut App) {
     // The buttons outside are passed over; there are never this many.
     for _ in 0..1000 {
         if back {

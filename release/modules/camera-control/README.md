@@ -1,17 +1,23 @@
 # Camera Control
-TERA Toolbox mod allowing you to configure or disable camera shaking effects, change camera FOV (field of view), and override camera distance.
 
-## Configuration
-Either open the settings screen by typing `/toolbox camera` in chat, or use any of the commands below. All settings are persistent and shared across all clients/accounts/characters.
+Lets you zoom out further, change your field of view and turn off camera shaking.
 
-### Camera Shaking
-- `/toolbox camera shake on [power: Number] [speed: Number]` - Enable camera shaking, optionally specifying speed & power multipliers. Example: `/toolbox camera shake on 0.1 1.0` enables camera shaking at regular speed but with only 10% strength.
-- `/toolbox camera shake off` - Disables camera shaking entirely.
+## Commands
 
-### Camera FOV (field of view) override
-- `/toolbox camera fov disable` - Disables FOV override. The game will return to default FOV on next restart.
-- `/toolbox camera fov [value: Number]` - Enables FOV override. Example: `/toolbox camera fov 90` overrides FOV to 90 degrees.
+| Type this | What it does |
+| --- | --- |
+| `/8 cc ui` or `/8 camera` | Opens the settings |
+| `/8 camera distance 500` | How far you can zoom out |
+| `/8 camera distance disable` | Back to the game's own distance |
+| `/8 camera fov 90` | How wide you see, in degrees |
+| `/8 camera fov disable` | Back to the game's own view |
+| `/8 camera shake off` | No more camera shaking |
+| `/8 camera shake on` | Camera shaking as usual |
+| `/8 camera shake on 0.1 1` | Weak shaking: 10% as strong, at normal speed |
 
-### Camera distance override
-- `/toolbox camera distance disable` - Disables distance override. The game will return to default camera distance on next restart.
-- `/toolbox camera distance [value: Number]` - Enables distance override. Example: `/toolbox camera distance 500` overrides camera distance to 500 units.
+## Good to know
+
+- Your settings count for all your characters.
+- After `disable`, the game's own distance or view comes back the next time you start TERA.
+
+Made by Caali. Rebuilt in Rust for Rust Toolbox.

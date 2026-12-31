@@ -1,34 +1,58 @@
 # Fps Utils
-  Written for tera-proxy, a free script filled with features dedicated to improve your fps, in the open world, in dungeons and in battlegrounds.
 
-## How to use.
-  * Put the script folder "fps-utils" into the `mods` folder.
-  * Log the game using the proxy.
-  * To get access to the built-in GUI type `/!fps g` into the chat.
+Hides players, effects and other things to give you more FPS.
 
-## Capability.
-  * Should work on any proxy. (Tera-Proxy & Tera-Toolbox, *as long as they're up-to-date*)
-  * No dependencies.
+## How to use it
 
-## List of commands can be found in [this Wiki](https://github.com/Risenio/fps-utils/wiki/Commands).
+Type `/8 fps ui` to open its window. Everything below can be done there too.
 
-## Suggestions/Issues/Reports are welcome.
-  * If you have suggestions, need help, or want to comment on my coding, dm me on discord `@Risenio#6997` or leave an issue report.
+## Quick modes
 
-## Credits
-Direct Contributers:
-  - [Saegusae](https://github.com/Saegusae)         - [Original developer](https://github.com/Saegusae/fps-utils) (No longer maintained).
-  - [Pentagon](https://github.com/codeagon)         - ~~Most current maintained~~ [fork of Fps-utils](https://github.com/codeagon/fps-utils) (No longer maintained).
-  - [SerenTera](https://github.com/SerenTera)
-  - [Kyoukaya](https://github.com/kyoukaya)
-  - [SaltyMonkey](https://github.com/SaltyMonkey)   - Current Tera-Toolbox (Tera-proxy's fork) developer.
-  - [Leyki](https://github.com/Leyki)
+| Type this | What it does |
+| --- | --- |
+| `/8 0` | Hides nothing |
+| `/8 1` | Hides flying skill effects and other players' hits |
+| `/8 2` | Also hides buff effects |
+| `/8 3` | Also hides other players |
 
----
+## Hide people
 
-In-direct Contributers:
-  - [Kasea](https://github.com/Kaseaa)
-  - [Caali](https://github.com/caali-hackerman)     - Original Tera-Toolbox (Tera-proxy's fork) developer.
-  - [Bernkastel](https://github.com/Bernkastel-0)   - Original idea/ZFPS alternative script.
-  - [Pinkie Pie](https://github.com/pinkipi)        - Original idea/Current maintained fork of Tera-proxy developer.
-  - [Meishu](https://github.com/meishuu)            - Original developer of Tera-proxy (No longer maintained).
+| Type this | What it does |
+| --- | --- |
+| `/8 fps hide name` | Hides a player, class or role. Use a name, `archer` or `healer` for example |
+| `/8 fps show name` | Shows them again |
+| `/8 fps list` | Shows who is hidden |
+| `/8 fps party` | Hides or shows everyone who isn't in your party |
+| `/8 fps summons` | Hides or shows what others summon. `/8 fps summons me` is for your own |
+| `/8 fps npc` | Hides or shows the NPCs on your list |
+
+## Hide effects
+
+| Type this | What it does |
+| --- | --- |
+| `/8 fps hit me` | Your own hit effects |
+| `/8 fps hit other` | Hit effects of others |
+| `/8 fps hit damage` | Damage numbers |
+| `/8 fps hit all` | All of these |
+| `/8 fps effects all` | All buff effects |
+| `/8 fps effects blacklist` | Only the buff effects on your list |
+| `/8 fps proj all` | All flying skill effects |
+| `/8 fps proj blacklist` | Only the ones on your list |
+| `/8 fps skills blacklist` | The skills on your list |
+
+Type the same command again to undo it.
+
+## By itself
+
+| Type this | What it does |
+| --- | --- |
+| `/8 fps raid` | Changes the mode by itself in raids |
+| `/8 fps guardian` | Changes the mode by itself in guardian missions |
+| `/8 fps pvptraps` | Keeps traps of other players visible in PvP |
+
+## Good to know
+
+- `/8 fps old` opens the menu that the game draws itself.
+- To add to a list by number, type `/8 fps effects blacklist add 123`. Use `remv` to take it off. It works for `proj` too.
+
+Made by Saegusae, Pentagon, SerenTera, Kyoukaya, SaltyMonkey, Leyki and [Risenio](https://github.com/Risenio/fps-utils). Rebuilt in Rust for Rust Toolbox.

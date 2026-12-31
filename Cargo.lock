@@ -5683,7 +5683,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-core"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5783,10 +5783,13 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-auto-banker"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "serde_json",
+ "tempfile",
+ "toolbox-core",
+ "toolbox-native",
  "toolbox-plugin",
 ]
 
@@ -6019,7 +6022,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-generic-box-opener-item-user"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -6186,7 +6189,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-ping-remover-legacy"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "aes",
  "anyhow",
@@ -6521,7 +6524,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-native-gui"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "async-channel",

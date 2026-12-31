@@ -507,6 +507,19 @@ impl Launcher {
             .children(facts.get.map(|(label, size)| {
                 self.get_button(&id, &label, size, self.state.engine.is_some(), cx)
             }))
+            .child(
+                slate::icon_button(SharedString::from(format!("row-guide-{id}")), "book", 18., slate::wash())
+                    .tooltip(crate::meter_tooltip::text("Guide and commands"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |view, _, _, cx| {
+                            // The row behind it can be pressed too.
+                            cx.stop_propagation();
+                            view.mod_guide(&id, cx);
+                        }
+                    })),
+            )
             .child(toggle)
             .child(slate::icon("chevron-right", if selected { ink } else { slate::muted() }, 17.))
             .on_click(cx.listener({
@@ -552,7 +565,12 @@ impl Launcher {
             slate::icon(slate::mod_icon(&id), slate::off(), 92.).into_any_element()
         };
 
-        let mut actions = div().mt(px(14.)).flex().flex_col();
+        let mut actions = div().mt(px(14.)).flex().flex_col().child(
+            panel_action(format!("guide-{id}"), "book", "Guide and commands", slate::ink(), true).on_click(cx.listener({
+                let id = id.clone();
+                move |view, _, _, cx| view.mod_guide(&id, cx)
+            })),
+        );
         if let Some((label, size)) = &facts.get {
             let (text, working) = self.get_text(&id, label, *size);
             let id = id.clone();
@@ -771,6 +789,48 @@ mod mods_page_tests {
         search(&mut view, &core);
         click(&mut view, &format!("toggle-{core}"));
         assert_eq!(opened(&mut view), Some(core));
+        // Both guide buttons open the same window over the page, and leave the panel and the switch alone.
+        search(&mut view, "auto-banker");
+        for button in ["row-guide-auto-banker", "guide-auto-banker"] {
+            if button.starts_with("guide") {
+                click(&mut view, "expand-auto-banker");
+            }
+            let before = opened(&mut view);
+            click(&mut view, button);
+            let guide = window.update(&mut view.cx, |view, _, _| {
+                assert!(view.tab == Tab::Mods && view.mod_settings_tab.is_none());
+                view.guide.clone().expect("a guide")
+            })?;
+            assert!(place(&mut view, "guide-dialog").is_some());
+            assert_eq!(guide.read_with(&view.cx, |guide, _| guide.title().to_owned()), "Auto Banker");
+            let rail = place(&mut view, "guide-scrollbar").expect("a scroll button");
+            let scrolled = |view: &mut gpui::VisualTestContext| guide.read_with(&view.cx, |guide, _| guide.scrolled());
+            // Held at its top end, it goes down with the mouse and stays there when let go.
+            let from = gpui::point(rail.center().x, rail.top() + px(5.));
+            view.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+            assert_eq!(scrolled(&mut view).0, px(0.));
+            view.simulate_mouse_move(gpui::point(from.x, px(700.)), MouseButton::Left, gpui::Modifiers::default());
+            let (at, end) = scrolled(&mut view);
+            assert!(end > px(100.) && (at - end).abs() < px(1.), "{at:?} of {end:?}");
+            view.simulate_mouse_up(from, MouseButton::Left, gpui::Modifiers::default());
+            view.simulate_mouse_move(from, None, gpui::Modifiers::default());
+            assert_eq!(scrolled(&mut view).0, at);
+            // Its button, Escape and a press beside it close it. A press in it doesn't.
+            let card = place(&mut view, "guide-dialog").unwrap();
+            view.simulate_click(card.origin + gpui::point(px(40.), px(40.)), gpui::Modifiers::default());
+            assert!(place(&mut view, "guide-dialog").is_some());
+            click(&mut view, "guide-close");
+            assert!(window.update(&mut view.cx, |view, _, _| view.guide.is_none())?);
+            click(&mut view, button);
+            assert!(place(&mut view, "guide-dialog").is_some());
+            view.simulate_keystrokes("tab tab escape");
+            assert!(window.update(&mut view.cx, |view, _, _| view.guide.is_none())?);
+            click(&mut view, button);
+            assert!(place(&mut view, "guide-dialog").is_some());
+            view.simulate_click(card.origin - gpui::point(px(30.), px(0.)), gpui::Modifiers::default());
+            assert!(window.update(&mut view.cx, |view, _, _| view.guide.is_none() && view.tab == Tab::Mods)?);
+            assert_eq!(opened(&mut view), before);
+        }
         // Get Mods is behind the last row.
         search(&mut view, "nothing is called this");
         click(&mut view, "open-get-mods");

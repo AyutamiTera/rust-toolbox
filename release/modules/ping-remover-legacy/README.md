@@ -1,28 +1,30 @@
-# Just Better Ping Remover
+# Ping Remover
 
-Use these commands in game. `<ms>` and `<value>` are required inputs; `[name]` is optional.
+Makes your skills feel like you have low ping. It plays them on your screen at once instead of waiting for the server. Use it or NGSP, not both.
 
-| Command | Description |
+## Commands
+
+| Type this | What it does |
 | --- | --- |
-| `pr` | Toggle Ping Remover on or off. |
-| `pr on` | Turn Ping Remover on. |
-| `pr off` | Turn Ping Remover off. |
-| `pr block` | Toggle smooth block. |
-| `pr jaunt` | Toggle smooth jaunt. |
-| `pr delay <ms>` | Set artificial delay in milliseconds. |
-| `pr dash <ms>` | Set dash delay in milliseconds. |
-| `pr desync <value>` | Set desync tolerance. |
-| `pr debug` | Toggle debug output. |
-| `pr save [name]` | Save the recent log, optionally using the given name. |
-| `pr tracker` | Show average jitter, delay, and chain delay. |
-| `ping` | Show your ping and jitter. |
-| `pr dc` | Toggle Priest Divine Charge emulation. |
-| `pr priest entry` | Toggle Priest skill re-entry. |
+| `/8 pr ui` | Opens the settings |
+| `/8 pr` | Turns it on or off. Also `/8 pr on` and `/8 pr off` |
+| `/8 ping` | Shows your ping and how much it changes (jitter) |
+| `/8 pr block` | Turns smooth block on or off |
+| `/8 pr jaunt` | Turns smooth jaunt on or off |
+| `/8 pr pb 300` | Gunner: the speed of Point Blank, from 210 to 420 milliseconds |
 
-## Updating the mod
+## If something feels off
 
-Toolbox loads JavaScript entry points from `libs/classes`, `libs/plugins`, `libs/custom_plugins`, and `libs/user_plugins`. Put reusable code in `libs/helpers` and import it from its owner. Give each plugin a unique filename across the three plugin directories. Register cleanup for listeners, commands, and child processes in its `destructor`. The wrapper releases its own hooks and timers.
+| Type this | What it does |
+| --- | --- |
+| `/8 pr tracker` | Shows jitter and delay |
+| `/8 pr delay 10` | Adds a delay to your skills, in milliseconds. `0` is none |
+| `/8 pr dash 50` | Sets the delay of dashes, in milliseconds. It is 25 at first |
+| `/8 pr desync 2` | How far your position may be off before it is corrected |
+| `/8 pr debug` | Starts or stops writing down what happens |
+| `/8 pr save name` | Saves the last 90 seconds under that name, so you can send it to someone |
 
-Saving a plugin or its imported helper reloads the affected entries after the save finishes. Restart Toolbox after changing the entry point, shared enums, the module wrapper, or a class marked `DisableReloading`. Class skill tables in `skills/<gender>/<race>/<Class>.json` load on login. Restart Toolbox after changing the shared `skills.json` switches.
+## Good to know
 
-After editing distributed files, run `node scripts/manifest.cjs` and then `node scripts/check.cjs` from the mod directory. The check validates the update manifest, starts and shuts down the mod in an isolated fixture, and exercises every installed skill table and its class overrides in both server modes.
+- Your settings page has more switches, also for single classes.
+- To make a report: type `/8 pr debug`, play until it happens, then type `/8 pr save` and a name. The file is in `logs` in this mod's folder.

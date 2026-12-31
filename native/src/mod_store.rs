@@ -51,6 +51,16 @@ static DETAILS: LazyLock<BTreeMap<String, ModDetails>> = LazyLock::new(|| {
 pub(crate) fn details() -> &'static BTreeMap<String, ModDetails> {
     &DETAILS
 }
+/// What a mod does and its chat commands, for people. Always the one of this version of the app.
+pub fn guide(id: &str) -> Option<&'static str> {
+    let name = format!("{id}/README.md");
+    let at = files::FILES.binary_search_by(|(file, _)| (*file).cmp(name.as_str())).ok()?;
+    std::str::from_utf8(files::FILES[at].1).ok()
+}
+/// Every mod in this version.
+pub fn mod_ids() -> impl Iterator<Item = &'static str> {
+    SHIPPED.modules.iter().map(|module| module.id.as_str())
+}
 /// Makes the packs out of a folder laid out like the install folder (for a release).
 pub fn make_packs(from: &Path, out: &Path) -> Result<Vec<Pack>> {
     let mut ids: Vec<String> = USES.iter().map(|(_, pack, _)| (*pack).to_owned()).collect();

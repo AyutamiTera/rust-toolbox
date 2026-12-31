@@ -3,13 +3,13 @@ use gpui::{
     canvas, fill, point, size, Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
 };
 
-const THUMB: f32 = 42.;
+pub(crate) const THUMB: f32 = 42.;
 
-fn thumb_top(height: f32, offset: f32, max: f32) -> f32 {
+pub(crate) fn thumb_top(height: f32, offset: f32, max: f32) -> f32 {
     (height - THUMB).max(0.) * (-offset / max).clamp(0., 1.)
 }
 
-fn scroll_offset(height: f32, top: f32, max: f32) -> f32 {
+pub(crate) fn scroll_offset(height: f32, top: f32, max: f32) -> f32 {
     -max * (top / (height - THUMB).max(1.)).clamp(0., 1.)
 }
 

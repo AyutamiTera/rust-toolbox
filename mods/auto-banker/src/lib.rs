@@ -1,11 +1,13 @@
 //! Auto Banker: puts items in your bank if the bank already has some of them.
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
+#[cfg(test)]
+mod tests;
 use std::{
     fs,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -28,8 +30,15 @@ struct Banker {
     settings: Arc<Settings>,
     next_page: Mutex<Option<Value>>,
     banking: AtomicBool,
+    /// The bank the player has open: 1 is the bank, 9 the pet's.
+    open: Mutex<Option<i64>>,
+    /// Started with `ab`.
+    manual: AtomicBool,
+    /// Goes up when the work under way has to stop.
+    run: AtomicU64,
 }
 struct Job {
+    run: u64,
     event: Value,
     index: usize,
 }
@@ -62,7 +71,34 @@ fn install(
         settings: settings.clone(),
         next_page: Mutex::new(None),
         banking: AtomicBool::new(false),
+        open: Mutex::new(None),
+        manual: AtomicBool::new(false),
+        run: AtomicU64::new(0),
     });
+    let scope = engine.clone();
+    runtime.hook_parsed(
+        owner,
+        dispatch,
+        "S_VIEW_WARE_EX",
+        2,
+        HookOptions::default(),
+        move |_, event, _, _| {
+            let number = |name| event.get(name).map(toolbox_plugin::game_model::value).and_then(|v| v.as_i64());
+            if number("action") == Some(1) {
+                scope.closed();
+            } else {
+                *scope.open.lock().unwrap() = number("container").filter(|id| matches!(id, 1 | 9));
+            }
+            ParsedHookOutcome::Pass
+        },
+    )?;
+    for name in ["S_CANCEL_CONTRACT", "C_CANCEL_CONTRACT", "S_SPAWN_ME"] {
+        let scope = engine.clone();
+        runtime.hook_event(owner, dispatch, name, HookOptions::default(), move |_, _| {
+            scope.closed();
+            None
+        })?;
+    }
     let scope = engine.clone();
     runtime.hook_event(
         owner,
@@ -101,6 +137,17 @@ fn install(
         },
     )?;
     let prefix = services.label(ID, "Auto Banker");
+    let scope = engine.clone();
+    let (answer, name) = (chat.clone(), prefix.clone());
+    runtime.register_command(owner, &["ab"], move |_, dispatch, _| {
+        let text = if scope.bank_now(dispatch)? {
+            "Putting your items in the bank."
+        } else {
+            "Open your bank first, then type /8 ab again."
+        };
+        answer.message(dispatch, Some(&name), text)?;
+        Ok(Value::Null)
+    })?;
     runtime.register_command(owner, &["banker"], move |_, dispatch, args| {
         let message = match args.first().map(|arg| arg.to_lowercase()).as_deref() {
             None => format!(
@@ -108,7 +155,7 @@ fn install(
                 if settings.toggle("enabled", true)? {
                     "enabled"
                 } else {
-                    "disabled"
+                    "disabled. With your bank open, type /8 ab to use it once"
                 }
             ),
             Some("delay") => {
@@ -191,8 +238,37 @@ impl Banker {
                 .unwrap_or(f64::NAN),
         )
     }
+    /// Banks once, from the first page of the open bank. False if no bank is open.
+    fn bank_now(self: &Arc<Self>, dispatch: &mut Dispatch) -> Result<bool> {
+        let Some(container) = *self.open.lock().unwrap() else {
+            return Ok(false);
+        };
+        self.run.fetch_add(1, Ordering::AcqRel);
+        *self.next_page.lock().unwrap() = None;
+        self.manual.store(true, Ordering::Release);
+        self.banking.store(true, Ordering::Release);
+        self.view(dispatch)?;
+        packet::send(
+            dispatch,
+            "C_VIEW_WARE",
+            2,
+            json!({"gameId":self.model.me.snapshot()["gameId"],"type":container,"offset":0}),
+        )?;
+        Ok(true)
+    }
+    fn closed(&self) {
+        *self.open.lock().unwrap() = None;
+        if self.manual.swap(false, Ordering::AcqRel) {
+            self.run.fetch_add(1, Ordering::AcqRel);
+            self.banking.store(false, Ordering::Release);
+        }
+    }
+    fn stopped(&self, run: u64) -> bool {
+        self.run.load(Ordering::Acquire) != run
+    }
     fn view(self: &Arc<Self>, dispatch: &mut Dispatch) -> Result<()> {
         let engine = self.clone();
+        let run = self.run.load(Ordering::Acquire);
         self.runtime.clone().hook_parsed(
             &self.owner,
             dispatch,
@@ -203,6 +279,9 @@ impl Banker {
                 ..Default::default()
             },
             move |dispatch, event, _, _| {
+                if engine.stopped(run) {
+                    return ParsedHookOutcome::Pass;
+                }
                 if let Err(error) =
                     engine.start(dispatch, Value::Object(toolbox_plugin::game_model::packet(event)))
                 {
@@ -230,9 +309,10 @@ impl Banker {
         if pages <= 1.0 {
             self.banking.store(false, Ordering::Release);
         }
-        self.advance(dispatch, Arc::new(Mutex::new(Job { event, index: 0 })))
+        self.advance(dispatch, Arc::new(Mutex::new(Job { run: self.run.load(Ordering::Acquire), event, index: 0 })))
     }
     fn advance(self: &Arc<Self>, _dispatch: &mut Dispatch, job: Arc<Mutex<Job>>) -> Result<()> {
+        let run = job.lock().unwrap().run;
         loop {
             let item = {
                 let mut job = job.lock().unwrap();
@@ -272,7 +352,7 @@ impl Banker {
                 self.delay(),
                 None,
                 move |_, dispatch, _| {
-                    if let Some(engine) = engine.upgrade() {
+                    if let Some(engine) = engine.upgrade().filter(|engine| !engine.stopped(run)) {
                         engine.put(dispatch, &job, &inventory)?;
                         engine.advance(dispatch, job.clone())?;
                     }
@@ -282,7 +362,7 @@ impl Banker {
             return Ok(());
         }
         let engine = Arc::downgrade(self);
-        self.runtime.clone().timer(&self.owner,self.delay(),None,move|_,dispatch,_|{if let Some(engine)=engine.upgrade(){let next=engine.next_page.lock().unwrap().clone();if let Some(next)=next.filter(|_|engine.banking.load(Ordering::Acquire)){packet::send(dispatch,"C_VIEW_WARE",2,json!({"gameId":engine.model.me.snapshot()["gameId"],"type":next["container"],"offset":next["offset"].as_i64().unwrap_or(0)+72}))?;engine.view(dispatch)?;}}Ok(())})?;
+        self.runtime.clone().timer(&self.owner,self.delay(),None,move|_,dispatch,_|{if let Some(engine)=engine.upgrade().filter(|engine|!engine.stopped(run)){let next=engine.next_page.lock().unwrap().clone();if let Some(next)=next.filter(|_|engine.banking.load(Ordering::Acquire)){packet::send(dispatch,"C_VIEW_WARE",2,json!({"gameId":engine.model.me.snapshot()["gameId"],"type":next["container"],"offset":next["offset"].as_i64().unwrap_or(0)+72}))?;engine.view(dispatch)?;}}Ok(())})?;
         Ok(())
     }
     fn put(&self, dispatch: &mut Dispatch, job: &Arc<Mutex<Job>>, item: &Item) -> Result<()> {

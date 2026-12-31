@@ -2,23 +2,31 @@
 
 Turns three Warrior skills to where you hold W, A, S or D. Hold the keys before you use the skill. Two keys together go diagonal.
 
-- Leaping Strike: goes where you hold. It can also go backwards when you hold nothing.
-- Cross Parry: goes where you hold.
-- Evasive Roll: goes backwards when you hold nothing. With a key, the game already rolls that way.
+- **Leaping Strike:** goes where you hold. It can also go backwards when you hold nothing.
+- **Cross Parry:** goes where you hold.
+- **Evasive Roll:** goes backwards when you hold nothing. With a key, the game already rolls that way.
 
-Your camera doesn't turn, and range, speed and cooldowns stay the same. Each of these has its own switch in the mod's Settings.
+## Commands
 
-It is off at first. Turn it on in My Mods.
+| Type this | What it does |
+| --- | --- |
+| `/8 sdw ui` | Opens the settings |
+| `/8 sdw on` | Turns it on |
+| `/8 sdw off` | Turns it off |
+| `/8 sdw status` | Shows your settings |
+| `/8 sdw leap wasd on` | Leaping Strike follows your keys |
+| `/8 sdw leap default_back on` | Leaping Strike goes backwards without a key |
+| `/8 sdw parry wasd on` | Cross Parry follows your keys |
+| `/8 sdw roll default_back on` | Evasive Roll goes backwards without a key |
+| `/8 sdw keys` | Shows for 7 seconds which keys it sees |
+| `/8 sdw input physical` | Counts only keys pressed on your keyboard |
+| `/8 sdw input remote` | Counts all keys, also from other programs |
 
-Commands in the Toolbox chat channel:
+Type `off` instead of `on` to turn one off.
 
-- `sdw ui`: open the settings.
-- `sdw on` and `sdw off`: turn it on or off.
-- `sdw status`: show your settings.
-- `sdw leap wasd on`, `sdw leap default_back off`, `sdw parry wasd on`, `sdw roll default_back on`: change one switch.
-- `sdw keys`: show for 7 seconds which keys it sees.
-- `sdw input remote` and `sdw input physical`: count all keys, or only the ones pressed on your keyboard.
+## Good to know
 
-You don't need AutoHotkey for it any more.
+- Your camera doesn't turn, and range, speed and cooldowns stay the same.
+- You don't need AutoHotkey for it.
 
 Rebuilt in Rust for Rust Toolbox from Skill Direction Warrior 2.0.1.

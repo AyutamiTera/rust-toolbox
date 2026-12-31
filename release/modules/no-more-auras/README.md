@@ -1,19 +1,25 @@
 # No More Auras
 
-Hides the bright glow of Hymn of Courage, War Drums and the Warrior's defensive stance. The buffs still work. Only what you see changes, and only on your PC.
+Hides the bright glow of Hymn of Courage, War Drums and the Warrior's defensive stance. The buffs still work. Only what you see changes.
 
-You can hide the glow on everyone, only on you, or only on others. The stance has its own setting.
+## Commands
 
-It rests while you fight, and goes on when the fight is over.
+| Type this | What it does |
+| --- | --- |
+| `/8 auras ui` | Opens the settings |
+| `/8 auras` | Shows what it does now |
+| `/8 auras all` | Hides the glow on everyone |
+| `/8 auras self` | Hides it only on you |
+| `/8 auras others` | Hides it only on others |
+| `/8 auras off` | Hides nothing |
+| `/8 auras stance on` | Hides the glow of the defensive stance. `off` shows it |
+| `/8 auras debug` | Records for 60 seconds, to find out why something isn't hidden |
+| `/8 auras stop` | Ends the recording early |
 
-It is off at first. Turn it on in My Mods.
+You can also type `gearfx` instead of `auras`.
 
-Commands in the Toolbox chat channel:
+## Good to know
 
-- `auras ui`: open the settings.
-- `auras`: show what it does now.
-- `auras all`, `auras self`, `auras others`, `auras off`: choose whose glow is hidden.
-- `auras stance on` and `auras stance off`: hide or show the glow of the defensive stance.
-- `auras debug`: record for 60 seconds, to find out why something isn't hidden. `auras stop` ends it early.
+- It rests while you fight, and goes on when the fight is over.
 
 Rebuilt in Rust for Rust Toolbox from No More Auras 3.5.0.

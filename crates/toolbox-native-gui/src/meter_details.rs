@@ -1,8 +1,8 @@
 //! Player details following the recovered Skills.xaml templates.
-use crate::meter::{color, icon, raster, skill_image};
+use crate::meter::{icon, raster, skill_image};
 use crate::meter_theme as theme;
 use gpui::{
-    div, prelude::*, px, relative, rgb, size, uniform_list, Bounds, Context, MouseButton, SharedString,
+    div, prelude::*, px, rgb, size, uniform_list, Bounds, Context, MouseButton, SharedString,
     Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use std::{
@@ -37,15 +37,6 @@ impl Tab {
             Self::Mana => Some(DamageKind::Mana),
             Self::Counter => Some(DamageKind::Counter),
             _ => None,
-        }
-    }
-    fn tint(self) -> u32 {
-        match self {
-            Self::Dps => 0xffef5350,
-            Self::Heal => 0xff66bb6a,
-            Self::Mana => 0xff26c6da,
-            Self::Counter => 0xffba68c8,
-            _ => 0xffffd54f,
         }
     }
 }
@@ -654,37 +645,9 @@ impl DetailsWindow {
                                 .join(","),
                         )),
                 );
-            let share = if amount == 0 {
-                0.
-            } else {
-                (group.stats.amount * 100 / amount) as f32 / 100.
-            };
             for (column, value) in self.values(&group.stats, amount, interval).into_iter().enumerate() {
                 row = row.child(match (self.tab, column) {
                     (_, 0) => Self::cell(value, 75., s).font_weight(gpui::FontWeight::SEMIBOLD),
-                    (Tab::Dps, 1) => div()
-                        .w(px(75. * s))
-                        .flex_shrink_0()
-                        .px(px(6. * s))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(6. * s))
-                        .child(
-                        div()
-                            .w(px(26. * s))
-                            .h(px(4. * s))
-                            .rounded(px(2. * s))
-                            .bg(theme::alpha(0xffffff, 0.12))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(share.clamp(0., 1.)))
-                                    .rounded(px(2. * s))
-                                    .bg(color(self.tab.tint(), 1.)),
-                            ),
-                    )
-                        .child(value),
                     (Tab::Dps | Tab::Heal, column)
                         if columns.get(column).is_some_and(|label| *label == "Crit") =>
                     {

@@ -1,12 +1,29 @@
-# Box-opener
-TERA-proxy module that mass-opens boxes (any kind of boxes (gatcha or chests or whatever gives items) or mass-uses items (potions, bandages, whatever you'd like).
+# Box Opener
 
-## Usage
+Opens a whole stack of boxes, or uses a stack of items, in one go.
 
-Type `!pet box` to open all pet boxes with item IDs 960500 through 960539 in your bag and pockets. Type it again to stop. This works without Auto Pet and respects `boxdelay`.
-Type `!box` then open your inventory and right click the box you wish to open - now it will continue opening
+## How to use it
 
-`!boxdelay 3000` - set minimum delay in MS for box opening, 3000 means 3 sec. (if set to 0 and by default - it would open boxes as fast as possible using their minimal cooldown - works for every box\item which gives items, for other types of consumables which give nothing set a delay else it would use default timeout of 5.5 sec while opening those)
+1. Type `/8 box`.
+2. Open your bag and right-click the box you want to open. The rest of that kind follows by itself.
 
-## Credits
-Most of the code came from https://github.com/spaacecats/mwa-box-opener and forked one and rootbeer opener
+Do you have many kinds of boxes? Type `/8 box on` instead. When one kind is finished, just right-click the next one.
+
+## Commands
+
+| Type this | What it does |
+| --- | --- |
+| `/8 box` | Opens one kind of box. Type it again to stop |
+| `/8 box on` | Stays on, so you can go from one kind of box to the next |
+| `/8 box off` | Stops it |
+| `/8 pet box` | Opens all pet boxes in your bag and pockets. Type it again to stop |
+| `/8 boxdelay 3000` | Waits at least 3 seconds between two boxes |
+| `/8 boxdelay 0` | As fast as possible |
+| `/8 boxdelay` | Shows the delay you have now |
+
+## Good to know
+
+- **Careful with `/8 box on`:** while it is on, every item you use is used up until none are left, potions too. Turn it off when you are done. It also turns off when you leave your character.
+- Items that give you nothing, such as potions, are used every 5.5 seconds unless you set a delay.
+
+Made by Owyn, from [box openers](https://github.com/spaacecats/mwa-box-opener) by others. Rebuilt in Rust for Rust Toolbox.

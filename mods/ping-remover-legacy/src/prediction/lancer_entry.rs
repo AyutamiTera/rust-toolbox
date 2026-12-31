@@ -65,6 +65,7 @@ fn natural(from: u32, to: u32) -> bool {
         13 | 15 => [25, 28].contains(&to),
         25 => to == 28,
         10 | 21 | 8 => [13, 25].contains(&to),
+        1 => to == 3,
         _ => false,
     }
 }
@@ -91,7 +92,8 @@ fn rear_override(skill: u32) -> Option<f64> {
         100300 => 500.,
         100330 | 50101 | 50102 => 454.,
         80200 => 667.,
-        11200 | 151000 => 0.,
+        11200 => 391.,
+        151000 => 0.,
         _ => return None,
     })
 }
@@ -131,6 +133,18 @@ const DASH_MS: f64 = 1200.;
 const CHAIN_WAIT: f64 = 150.;
 /// Wallop has to be ready this long before Spring Attack ends to chain from it.
 const CHAIN_MARGIN: f64 = 100.;
+/// Combo Attack is short: its follow-up has to be ready this long before the end.
+const COMBO_MARGIN: f64 = 30.;
+/// How long before its main skill comes off cooldown an entry may start.
+fn head_start(entry: &Choice) -> f64 {
+    let spare = if entry.candidate / 10000 == 1 {
+        // At high attack speed Combo Attack would be over before the main is ready.
+        (150. / entry.speed).min(100.)
+    } else {
+        100.
+    };
+    entry.rear / entry.speed + spare
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Waiting,
@@ -999,11 +1013,23 @@ impl Entry {
         let cooldown = self.remaining(host, main)?;
         let action = host.kernel.core.action_snap();
         let speed = action.speed_real;
-        if cooldown <= 0. || !action.in_action || !(speed > 0.) {
+        if !action.in_action || !(speed > 0.) {
             return Ok(true);
         }
         let skill = action.last_stage_skill;
         let elapsed = host.now() as f64 - action.last_stage_time;
+        if skill / 10000 == 1 {
+            // The third hit chains so late that another entry can be faster.
+            if let Some(entry) = self.choose(host, main / 10000)? {
+                let chain = self.rear(host, skill) / speed - elapsed;
+                if chain.max(cooldown) > (entry.rear / entry.speed).max(cooldown) {
+                    return Ok(false);
+                }
+            }
+        }
+        if cooldown <= 0. {
+            return Ok(true);
+        }
         let animation = || {
             host.evaluate(|e| {
                 if e.stage_count(skill) == 0 {
@@ -1020,6 +1046,8 @@ impl Entry {
             if (skill, main) == (131130, 251000) {
                 // Wallop comes out just as early from Spring Attack itself.
                 limit.max(animation()? - CHAIN_MARGIN)
+            } else if skill / 10000 == 1 {
+                limit.min(animation()? - COMBO_MARGIN)
             } else {
                 limit
             }
@@ -1307,6 +1335,15 @@ impl Entry {
         {
             return Ok(Some(false));
         }
+        // A held attack key asks for the next combo hit all the time. It must not
+        // drop the skill that is already waiting to chain from Combo Attack.
+        if base == 1
+            && self.state.lock().unwrap().pending.as_ref().is_some_and(|cast| {
+                cast.phase != Phase::Waiting && cast.entry_base == 1 && cast.main_action.is_none()
+            })
+        {
+            return Ok(Some(false));
+        }
         if !hotkey && n(&event["w"]).is_finite() {
             let mut state = self.state.lock().unwrap();
             state.client_heading = Some(n(&event["w"]));
@@ -1361,7 +1398,13 @@ impl Entry {
         }
         let active_natural = action.in_action && natural_skill(current_skill, base);
         let resolved = self.resolve(host, skill)?;
+        // The resolver takes Combo Attack's first hit for its chain point.
+        let too_early = active_natural
+            && current == 1
+            && host.now() as f64 - action.last_stage_time
+                < self.rear(host, current_skill) / action.speed_real - 20.;
         if resolved.skill == Some(chained_skill(skill))
+            && !too_early
             && self.remaining(host, skill)? == 0.
             && !hotkey
             && (!active_natural || resolved.time.filter(|time| !time.is_nan()).unwrap_or(0.) <= 0.)
@@ -1410,7 +1453,7 @@ impl Entry {
             return Ok(None);
         };
         let wait = maximum(
-            self.remaining(host, skill)? - choice.rear / choice.speed - 100.,
+            self.remaining(host, skill)? - head_start(&choice),
             0.,
         );
         if !wait.is_finite() || wait > 1500. {
@@ -1645,7 +1688,7 @@ impl Entry {
             return self.cancel(host, dispatch);
         };
         let wait = maximum(
-            self.remaining(host, cast.main)? - entry.rear / entry.speed - 100.,
+            self.remaining(host, cast.main)? - head_start(&entry),
             0.,
         );
         if !wait.is_finite() || wait > 1500. {

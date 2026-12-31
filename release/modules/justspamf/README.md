@@ -1,6 +1,11 @@
 # JustSpamF
 
-Changes npc interactions to a form that let you hit `F` to progress including teleportals
+Lets you press F to get through NPC talks and teleportals.
 
-# Commands
-toggle on/off with `/8 jsf`
+## Commands
+
+| Type this | What it does |
+| --- | --- |
+| `/8 jsf` | Turns it on or off |
+
+Made by Snug. Rebuilt in Rust for Rust Toolbox.

@@ -9,8 +9,10 @@ fn lancer() -> Option<(Rig, Arc<Graph>)> {
 fn lancer_with_speed(bonus: u32, fixed: bool) -> Option<(Rig, Arc<Graph>)> {
     let policies = Arc::new(ClassPolicies::default());
     let mut rig = Rig::with_policies(1, Some(policies.contracts(false)))?;
-    let reference = crate::test_env::docs_json("native-prediction-full-reference.json")?;
-    *rig.records.lock().unwrap() = json!({"abnormality":reference["scenarios"][1]["records"]});
+    // The recorded effects are not on every computer. These tests work without them.
+    let records = crate::test_env::docs_json("native-prediction-full-reference.json")
+        .map_or_else(|| json!({}), |reference| reference["scenarios"][1]["records"].clone());
+    *rig.records.lock().unwrap() = json!({"abnormality":records});
     rig.host.kernel.settings.mutate(|settings| {
         settings["lancer_hit_protection"] = json!(true);
         settings["lancer_entry_precast"] = json!({"enabled":true,"keyboard":{"enabled":false}});

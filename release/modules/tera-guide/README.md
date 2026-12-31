@@ -1,11 +1,30 @@
-# TERA Guide — native Rust
+# TERA Guide
 
-Guide always starts **off** after game login, relogging or restarting Toolbox. Once logged in, use `guide` in Toolbox chat (`/8`) to enable it for that session. A normal zone change keeps the session choice.
+Warns you about boss attacks in dungeons, on screen or by voice.
 
-`guide gui` opens the in-game settings panel. Use Prev/Next to reach other dungeon settings. `guide help` shows commands. Colors, languages, voice/rate, notices, streamer mode, per-dungeon drawings/verbosity and debugging are supported. Speech keeps its saved preference and is disabled in the imported configuration unless you enable it.
+## How to use it
 
-Settings: `config.json` (version 1.19). My Mods loads the module so its command is available; that loaded state does not mean guide hints are enabled.
+Type `/8 guide` after you log in. **It is off each time you log in**, so you have to do this again. It stays on when you change zones.
 
-Needs only the Library core mod; what used to be the separate `tera-guide-core` is part of it. All 111 pinned guide files, including Asura/vanilla variants, are compiled into the mod. No JavaScript runtime is used.
+## Commands
 
-Source: HSDN's installed tera-guide, version 11/25/2026, pinned 2026-12-07. License: MIT, included (`LICENSE`, and `CORE-LICENSE` for the core). Offline parity passed (13,683 events / 490,415 packets, 5,820 custom-hook probes / 519,440 packets, 44 UI/command checks); live rendering and speech still need gameplay qualification.
+| Type this | What it does |
+| --- | --- |
+| `/8 guide` | Turns the warnings on or off |
+| `/8 guide ui` | Opens the settings |
+| `/8 guide gui` | Opens the menu that the game draws itself |
+| `/8 guide help` | Shows all commands |
+| `/8 guide voice` | Turns the voice on or off |
+| `/8 guide male` | A male voice. `/8 guide female` is a female one, if your PC has it |
+| `/8 guide lNotice` | Warnings in chat instead of on your screen |
+| `/8 guide gNotice` | Warnings in the party chat channel |
+| `/8 guide spawnObject` | Turns the marks on the ground on or off |
+| `/8 guide stream` | Streamer mode: hides all messages and marks |
+| `/8 guide dungeons` | Shows every dungeon it knows, with its number |
+| `/8 guide en` | The language. `/8 guide auto` follows your game |
+
+## Change the color of messages
+
+Type `/8 guide cr` for red. The others are `co` orange, `cy` yellow, `cg` green, `cb` blue, `clb` light blue, `cdb` dark blue, `cv` violet, `cp` pink, `clp` light pink, `cw` white, `cgr` gray and `cbl` black.
+
+Made by HSDN (MIT, see LICENSE). Rebuilt in Rust for Rust Toolbox.

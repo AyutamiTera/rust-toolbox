@@ -32,6 +32,8 @@ struct State {
     used: u64,
     started: Option<u64>,
     scanning: bool,
+    /// `box on`: get ready for the next box after each one.
+    keep: bool,
 }
 pub struct Boxes {
     state: Mutex<State>,
@@ -80,6 +82,7 @@ fn install(
             used: 0,
             started: None,
             scanning: false,
+            keep: false,
         }),
         runtime: runtime.clone(),
         owner: owner.clone(),
@@ -96,7 +99,13 @@ fn install(
     })?;
     let engine = source.clone();
     runtime.on(owner, "game.leave_game", false, move |_, dispatch, _| {
-        if engine.state.lock().unwrap().pet.is_some() {
+        let (pet, keep) = {
+            let state = engine.state.lock().unwrap();
+            (state.pet.is_some(), state.keep)
+        };
+        if keep {
+            engine.keep_off(dispatch)?;
+        } else if pet {
             engine.stop(dispatch)?;
         }
         engine.state.lock().unwrap().location = None;
@@ -108,7 +117,37 @@ fn install(
         ParsedHookOutcome::Pass
     })?;
     let engine = source.clone();
-    runtime.register_command(owner, &["box"], move |_, dispatch, _| {
+    runtime.register_command(owner, &["box"], move |_, dispatch, args| {
+        let word = args.first().map(|arg| arg.to_lowercase());
+        let (keep, pet) = {
+            let state = engine.state.lock().unwrap();
+            (state.keep, state.pet.is_some())
+        };
+        match word.as_deref() {
+            Some("on") if pet => {
+                engine.message(dispatch, "Stop the pet box opener with !pet box first.")?;
+                return Ok(Value::Null);
+            }
+            Some("on") => {
+                engine.state.lock().unwrap().keep = true;
+                engine.scan(dispatch)?;
+                engine.message(
+                    dispatch,
+                    "Box opener stays on. Open any box and the rest of that kind follows, then pick the next one. Careful: this works on any item you use, potions too. Type !box off to stop",
+                )?;
+                return Ok(Value::Null);
+            }
+            Some("off") => {
+                engine.keep_off(dispatch)?;
+                return Ok(Value::Null);
+            }
+            // Without a word it stops too.
+            _ if keep => {
+                engine.keep_off(dispatch)?;
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
         let begin = {
             let mut state = engine.state.lock().unwrap();
             if !state.enabled && !state.scanning {
@@ -376,6 +415,13 @@ impl Boxes {
                                 return false;
                             }
                         }
+                        {
+                            // Left over from the last box, while waiting for the next one.
+                            let state = source.state.lock().unwrap();
+                            if state.keep && state.scanning {
+                                return false;
+                            }
+                        }
                         [
                             "SMT_ITEM_MIX_NEED_METERIAL",
                             "SMT_CANT_CONVERT_NOW",
@@ -387,7 +433,7 @@ impl Boxes {
                         .contains(&message.id.as_str())
                     }) {
                         let _ = source.message(dispatch, "Box can not be opened anymore, stopping");
-                        let _ = source.stop(dispatch);
+                        let _ = source.finish(dispatch);
                     }
                 }
                 ParsedHookOutcome::Pass
@@ -471,7 +517,7 @@ impl Boxes {
                         }
                     };
                     if stop {
-                        let _ = source.stop(dispatch);
+                        let _ = source.finish(dispatch);
                     }
                     ParsedHookOutcome::Pass
                 },
@@ -483,6 +529,57 @@ impl Boxes {
             self.remember(id);
         }
         Ok(())
+    }
+    /// Waits for the player to open a box, unless it already does or is opening one.
+    fn scan(self: &Arc<Self>, dispatch: &mut Dispatch) -> Result<bool> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.enabled || state.scanning {
+                return Ok(false);
+            }
+            state.scanning = true;
+        }
+        self.load(dispatch)?;
+        Ok(true)
+    }
+    /// This kind of box is done. After `box on`, gets ready for the next one.
+    fn finish(self: &Arc<Self>, dispatch: &mut Dispatch) -> Result<()> {
+        self.stop(dispatch)?;
+        if !self.state.lock().unwrap().keep {
+            return Ok(());
+        }
+        // Not inside the hook that ended this one: the new hooks would see its packet too.
+        let weak = Arc::downgrade(self);
+        self.runtime.clone().timer(&self.owner, 0, None, move |_, dispatch, _| {
+            if let Some(source) = weak.upgrade() {
+                let keep = source.state.lock().unwrap().keep;
+                if keep && source.scan(dispatch)? {
+                    source.message(dispatch, "Ready for the next box. Type !box off to stop")?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+    fn keep_off(&self, dispatch: &mut Dispatch) -> Result<()> {
+        let (opening, scanning) = {
+            let mut state = self.state.lock().unwrap();
+            state.keep = false;
+            (state.enabled && state.pet.is_none(), state.scanning)
+        };
+        if opening {
+            self.stop(dispatch)?;
+        } else if scanning {
+            let hooks: Vec<_> = {
+                let mut state = self.state.lock().unwrap();
+                state.scanning = false;
+                state.hooks.drain(..).collect()
+            };
+            for hook in hooks {
+                dispatch.unhook(hook);
+            }
+        }
+        self.message(dispatch, "Box opener is off")
     }
     fn cancel(&self) {
         if let Some(timer) = self.state.lock().unwrap().timer {
@@ -515,7 +612,7 @@ impl Boxes {
             .context("Invalid box item ID")?;
         if self.model.inventory.total(Container::All, &[id])? == 0 {
             self.message(dispatch, "You ran out of boxes, stopping")?;
-            return self.stop(dispatch);
+            return self.finish(dispatch);
         }
         if self.major >= 93 && gacha {
             packet::send(

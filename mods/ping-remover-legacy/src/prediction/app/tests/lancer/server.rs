@@ -47,7 +47,11 @@ fn chained(from: u32, main: u32) -> Option<(u32, f64)> {
         (10, 13 | 25) => 500.,
         (21, 13 | 25) => 400.,
         (5, 3 | 28) => 454.,
-        (1, 3) => 0.,
+        (1, 3) => match from % 100 {
+            0 => 391.,
+            1 => 409.,
+            _ => 818.,
+        },
         (25, 28) => 695.,
         (13, 28 | 25) => 500.,
         _ => return None,
@@ -342,7 +346,7 @@ fn a_queued_skill_on_cooldown_never_costs_the_auto_block() {
 
 #[test]
 fn a_main_that_is_nearly_ready_does_not_hold_the_whole_animation() {
-    for (left, chained) in [(600, true), (1100, false), (1500, false)] {
+    for (left, chained) in [(600, true), (1100, true), (1200, false), (1500, false)] {
         // At 63 the hit lands after 540 ms and the animation takes 1135 ms.
         let Some((mut rig, graph, mut server)) = spring_with_cooldowns(63, &[(251000, left)]) else { return };
         let begun = now(&rig);
@@ -406,6 +410,105 @@ fn wallop_chains_from_spring_whenever_it_is_ready_in_time() {
                     assert_eq!(entries, 1, "{case}: {:?}", server.started);
                     graph.close(&mut rig.dispatch).unwrap();
                     left += 90;
+                }
+            }
+        }
+    }
+}
+
+/// Combo Attack runs on both sides, the other Onslaught entries may be on cooldown.
+fn combo_attack(bonus: u32, hit: u32, bash: bool) -> Option<(Rig, Arc<Graph>, Server)> {
+    let (mut rig, graph) = rig(bonus)?;
+    let mut server = Server::default();
+    let mut busy = vec![181100, 181101];
+    if !bash {
+        busy.extend([50100, 50101, 50102, 50130]);
+    }
+    for skill in busy {
+        server.ready.insert(skill / 10000, 20000);
+        rig.packet("S_START_COOLTIME_SKILL", json!({"skill":{"id":skill,"type":1},"cooldown":20000}), false);
+    }
+    if hit > 0 {
+        start(&mut rig, hit);
+        while current(&rig) != Some(hit) {
+            server.step(&mut rig, 0);
+        }
+    }
+    Some((rig, graph, server))
+}
+/// Steps until Onslaught shows and returns when it did, `held` being asked for meanwhile.
+fn onslaught(rig: &mut Rig, server: &mut Server, limit: u64, held: Option<u32>, case: &str) -> u64 {
+    let from = now(rig);
+    while current(rig) != Some(30230) {
+        assert!(now(rig) < from + limit, "{case}: late, {:?} {:?}", current(rig), server.started);
+        if let Some(skill) = held.filter(|_| (now(rig) - from) % 33 == 10) {
+            start(rig, skill);
+        }
+        server.step(rig, 0);
+    }
+    let shown = now(rig);
+    for _ in 0..300 {
+        server.step(rig, 0);
+    }
+    assert!(server.slow().is_empty() && server.refused.is_empty(), "{case}: {:?} {:?}", server.started, server.refused);
+    let last = *server.started.last().unwrap();
+    assert_eq!(last.0, 30230, "{case}: {:?}", server.started);
+    // The usual 20 ms head start and up to 10 ms until the next repeat.
+    assert!(last.1 <= shown + WAY + 32, "{case}: {} ahead", last.1 - shown - WAY);
+    shown
+}
+
+#[test]
+fn onslaught_leaves_combo_attack_when_the_server_does() {
+    // Recorded: 390 ms at base speed on the server, 300 on the client.
+    for bonus in [0, 63, 97, 109, 150, 208] {
+        for left in (0..900).step_by(50) {
+            let Some((mut rig, graph, mut server)) = combo_attack(bonus, 0, false) else { return };
+            let case = format!("bonus {bonus}, ready in {left}");
+            server.ready.insert(3, now(&rig) + left + WAY);
+            for id in [30200, 30230] {
+                rig.packet("S_START_COOLTIME_SKILL", json!({"skill":{"id":id,"type":1},"cooldown":left + 2 * WAY}), false);
+            }
+            start(&mut rig, 30200);
+            onslaught(&mut rig, &mut server, left + 700, None, &case);
+            let entries = server.started.iter().filter(|s| s.0 == 11200).count();
+            assert_eq!((entries, server.started.len()), (1, 2), "{case}: {:?}", server.started);
+            graph.close(&mut rig.dispatch).unwrap();
+        }
+    }
+}
+
+#[test]
+fn onslaught_pressed_during_combo_attack_waits_for_its_chain() {
+    for bonus in [63, 109] {
+        let speed = 1. + f64::from(bonus) / 100.;
+        for (hit, chain) in [(11200, 391.), (11201, 409.), (11202, 818.)] {
+            for (bash, hotkey, held) in [(false, false, false), (true, false, false), (false, true, false), (true, true, true), (true, false, true)] {
+                for press in (10..=250).step_by(20) {
+                    let Some((mut rig, graph, mut server)) = combo_attack(bonus, hit, bash) else { return };
+                    let case = format!("bonus {bonus}, {hit}, bash {bash}, hotkey {hotkey}, held {held}, press {press}");
+                    let begun = now(&rig);
+                    for _ in 0..press {
+                        server.step(&mut rig, 0);
+                    }
+                    // After the third hit it may be another entry's turn, not the combo's.
+                    let held = (held && hit != 11202).then_some(hit + 1);
+                    if hotkey {
+                        let lancer = graph.emulator.helpers_for_graph().unwrap().lancer.clone();
+                        lancer.hotkey(&rig.host, &mut rig.dispatch, "onslaught").unwrap();
+                    } else {
+                        start(&mut rig, 30200);
+                    }
+                    // The third hit chains late, another entry may be faster there.
+                    let entry = press as f64 + if bash { 454. } else { 391. } / speed;
+                    let due = (chain / speed).max(press as f64);
+                    let shown = onslaught(&mut rig, &mut server, 700, held, &case) - begun;
+                    assert!(shown as f64 <= due.min(entry.max(press as f64)) + 40., "{case}: {shown}, due {due}");
+                    if due <= entry {
+                        assert!(shown as f64 >= due - 22., "{case}: {shown}, due {due}");
+                        assert_eq!(server.started.len(), 2, "{case}: {:?}", server.started);
+                    }
+                    graph.close(&mut rig.dispatch).unwrap();
                 }
             }
         }
