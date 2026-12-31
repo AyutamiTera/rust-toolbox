@@ -126,6 +126,10 @@ fn block_after(host: &Host, skill: u32, speed: f64, last_hit: bool) -> f64 {
         hit / speed
     }
 }
+/// How early a main skill is first sent before its chain opens. It is repeated
+/// until accepted, so a small value costs little; a large one lets the server
+/// accept some chains too early.
+const HEAD_START_MS: f64 = 10.;
 /// Longest flight of Charging Lunge. It never ends early for an entry.
 const DASH_MS: f64 = 1200.;
 /// A running skill is kept this long past its block for a main skill whose
@@ -666,7 +670,7 @@ impl Entry {
                     .context("Entry stage has no selected skill")?
                     .rear
                     .max(self.rear(host, id(&event["skill"])));
-                let ready = host.now() as f64 + (rear / speed - 20.).max(1.);
+                let ready = host.now() as f64 + (rear / speed - HEAD_START_MS).max(1.);
                 {
                     let mut state = self.state.lock().unwrap();
                     if cast.precast_dash {
@@ -1402,7 +1406,7 @@ impl Entry {
         let too_early = active_natural
             && current == 1
             && host.now() as f64 - action.last_stage_time
-                < self.rear(host, current_skill) / action.speed_real - 20.;
+                < self.rear(host, current_skill) / action.speed_real - HEAD_START_MS;
         if resolved.skill == Some(chained_skill(skill))
             && !too_early
             && self.remaining(host, skill)? == 0.
@@ -1585,7 +1589,7 @@ impl Entry {
             action.speed_real,
         ) {
             (Some(entry), Some(started), speed) if speed > 0. && speed.is_finite() => {
-                started + (entry.rear / speed - 20.).max(1.)
+                started + (entry.rear / speed - HEAD_START_MS).max(1.)
             }
             _ => cast.ready,
         };
@@ -1679,7 +1683,7 @@ impl Entry {
                 cast.ready = (action.last_stage_time.is_finite() && action.last_stage_time != 0.)
                     .then_some(action.last_stage_time)
                     .unwrap_or(host.now() as f64)
-                    + (rear / speed - 20.).max(1.);
+                    + (rear / speed - HEAD_START_MS).max(1.);
                 cast.deadline = host.now() as f64 + window(host);
             }
             return self.finish(host, dispatch, key);
