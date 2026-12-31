@@ -402,6 +402,16 @@ fn server_position(host: &Host) -> Result<Value> {
     }
     Ok(location)
 }
+/// The server hasn't started the skill on screen yet. Its position is from the skill before, so
+/// how far that one goes says nothing about this one. Once the skill was refused or its answer is
+/// overdue, the server doesn't follow any more and the player has to stay with it.
+fn server_is_behind(host: &Host, action: &super::state::ActionState) -> bool {
+    (action.server_stage_skill / 10000 != action.last_stage_skill / 10000
+        || action.server_stage_time < action.last_stage_time)
+        && action.in_action
+        && host.now() as f64 - action.last_stage_time
+            <= host.answer_time(action.last_stage_skill)
+}
 fn needs_correction_vec3(host: &Host, location: Option<Vec3>) -> Result<bool> {
     let action = host.kernel.core.action_snap();
     let Some(last_loc) = action.last_stage_loc else {
@@ -411,6 +421,7 @@ fn needs_correction_vec3(host: &Host, location: Option<Vec3>) -> Result<bool> {
         || !action.server_stage_has_anim_seq
         || host.now() as f64 - action.server_stage_time > 2500.
         || host.kernel.tables.type_id(action.last_stage_skill) == 42
+        || server_is_behind(host, &action)
         || !host.enabled(action.has_server_stage.then_some(action.server_stage_skill))?
     {
         return Ok(false);
@@ -432,6 +443,7 @@ fn needs_correction(host: &Host, location: &Value) -> Result<bool> {
         || !action.server_stage_has_anim_seq
         || host.now() as f64 - action.server_stage_time > 2500.
         || host.kernel.tables.type_id(action.last_stage_skill) == 42
+        || server_is_behind(host, &action)
         || !host.enabled(action.has_server_stage.then_some(action.server_stage_skill))?
     {
         return Ok(false);

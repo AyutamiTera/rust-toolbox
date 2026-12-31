@@ -20,6 +20,7 @@ use toolbox_core::{FieldValue, FlatField, SkillId, Vec3};
 use toolbox_plugin::{Dispatch, PacketView};
 mod heart;
 mod lancer;
+mod replies;
 pub struct Helpers {
     pub hits: Arc<super::lancer_hits::Actor>,
     pub qa: Arc<super::ninja_live::QuickAttack>,
@@ -1245,17 +1246,20 @@ impl Emulator {
                 ab.mark_released(released_auto.as_ref());
                 ab.mark_released(cast.auto.as_ref());
             }
-            if tracks_replies(job, skill)
+            if (tracks_replies(job, skill) && cast.input.name == "C_START_SKILL"
+                || replies::follows(&self.host, job, skill)
+                    && cast.input.name.starts_with("C_START_"))
                 && cast.flatten.is_none()
                 && result.is_some_and(|r| r < -4)
-                && cast.input.name == "C_START_SKILL"
             {
                 let action = self.host.kernel.core.action_snap();
+                let playing = action.last_stage_skill / 10000;
                 if !action.in_action
-                    || action.last_stage_skill / 10000 != cast.input.skill() / 10000
+                    || ![cast.input.skill() / 10000, skill / 10000].contains(&playing)
                 {
                     self.state.lock().unwrap().predictions.missed(
                         cast.input.skill(),
+                        skill,
                         action.last_stage_id,
                         action.server_stage_id,
                         self.host
@@ -1509,6 +1513,31 @@ impl Emulator {
         if stage_delay != 0 {
             sorc_claim.disarm();
         }
+        let parent = parent.or_else(|| {
+            (prev_in_action && plan.has("chain")).then_some(prev_last_stage_id)
+        });
+        if sent_to_server && replies::follows(&self.host, job, skill) {
+            let request = cast.input.skill();
+            let held = cast.input.name == "C_PRESS_SKILL";
+            let sent = self.host.now();
+            if stage_delay == 0 {
+                self.remember_cast(
+                    sent, request, skill, prev_last_stage_id, parent, prev_server_stage_id, held,
+                );
+            } else {
+                // Headlong Rush appears a moment after it is sent.
+                let actor = self.clone();
+                self.host.timer(stage_delay as f64 + 1., move |_, _| {
+                    if actor.state.lock().unwrap().generation == gen {
+                        actor.remember_cast(
+                            sent, request, skill, prev_last_stage_id, parent, prev_server_stage_id,
+                            held,
+                        );
+                    }
+                    Ok(())
+                })?;
+            }
+        }
         // These stages are emitted synchronously. Bind the actual new ID,
         // never the preceding action or a request that produced no stage.
         if tracked {
@@ -1657,6 +1686,13 @@ impl Emulator {
                 return Ok(());
             }
             if action.last_stage_id_opt() != local {
+                return Ok(());
+            }
+            if replies::follows(host, host.kernel.library.job(), cast.input.skill())
+                && action
+                    .last_stage_id_opt()
+                    .is_some_and(|local| actor.state.lock().unwrap().predictions.accepted(local))
+            {
                 return Ok(());
             }
             if tracks_replies(host.kernel.library.job(), cast.input.skill())
@@ -1827,20 +1863,17 @@ impl Emulator {
                 return Ok(Some(false));
             }
         }
-        if tracks_replies(job, skill) && event["stage"] == 0 && event["skill"]["type"] == 1 {
+        let follows = replies::follows(host, job, skill);
+        if (follows || tracks_replies(job, skill))
+            && event["stage"] == 0
+            && event["skill"]["type"] == 1
+        {
             let server = id(&event["id"]);
             let server_speed = self
                 .stage_speed_is_real(skill)
                 .then(|| n(&event["speed"]))
                 .filter(|s| s.is_finite() && *s > 0.);
-            let reply = self.state.lock().unwrap().predictions.stage(
-                host.now(),
-                skill,
-                server,
-                action.last_stage_id,
-                action.in_action,
-                server_speed,
-            );
+            let reply = self.reply(host, follows, skill, server, &action, server_speed);
             match reply {
                 Stage::Predicted => {
                     if action.in_action && action.last_stage_skill_type == 2 {
@@ -1873,7 +1906,7 @@ impl Emulator {
                     // request. Adoption restarts the right hit and block timers.
                     if job == 1 {
                         self.helpers()?.hits.clear(host, dispatch)?;
-                    } else {
+                    } else if job == 3 {
                         self.helpers()?.zerk.cancel(host, dispatch)?;
                     }
                     self.adopt(dispatch, event.clone())?;
@@ -2032,6 +2065,25 @@ impl Emulator {
         }
         Ok(Some(false))
     }
+    fn reply(
+        &self,
+        host: &Host,
+        follows: bool,
+        skill: u32,
+        server: u32,
+        action: &super::state::ActionState,
+        speed: Option<f64>,
+    ) -> Stage {
+        let (local, in_action) = (action.last_stage_id, action.in_action);
+        let predictions = &mut self.state.lock().unwrap().predictions;
+        if follows {
+            predictions.stage_in_order(host.now(), skill, server, local, in_action, speed, &|shown| {
+                replies::looks_same(host, shown, skill)
+            })
+        } else {
+            predictions.stage(host.now(), skill, server, local, in_action, speed)
+        }
+    }
     fn server_end(
         &self,
         host: &Host,
@@ -2043,7 +2095,8 @@ impl Emulator {
         }
         let action = host.kernel.core.action_snap();
         let skill = id(&event["skill"]);
-        if tracks_replies(host.kernel.library.job(), skill)
+        if (tracks_replies(host.kernel.library.job(), skill)
+            || replies::follows(host, host.kernel.library.job(), skill))
             && event["skill"]["type"] == 1
             && host.enabled(Some(skill))?
         {
@@ -2471,6 +2524,21 @@ impl Emulator {
             )?;
         }
         let actor = self.clone();
+        self.host.hook_ro(
+            dispatch,
+            "S_CANNOT_START_SKILL",
+            options(-95., Some(false), None),
+            move |host, _, event, _| {
+                let skill = id(&event["skill"]);
+                if replies::follows(host, host.kernel.library.job(), skill)
+                    && host.enabled(Some(skill))?
+                {
+                    actor.refused(skill)?;
+                }
+                Ok(None)
+            },
+        )?;
+        let actor = self.clone();
         self.host.hook_ro_for_job(
             dispatch,
             sorcerer_arcane_pulse::SORCERER,
@@ -2626,6 +2694,7 @@ impl Emulator {
                     state.predictions.retire(local);
                     state.predictions.missed(
                         skill,
+                        skill,
                         local,
                         action.server_stage_id,
                         host.now()
@@ -2779,21 +2848,16 @@ impl Emulator {
                                 return Ok(Some(false));
                             }
                         }
-                        if tracks_replies(job, skill) && stage == 0 {
+                        let follows = replies::follows(host, job, skill);
+                        if (follows || tracks_replies(job, skill)) && stage == 0 {
                             let server_speed = actor
                                 .stage_speed_is_real(skill)
                                 .then(|| {
                                     f_st_speed.and_then(|f| r.read_f64(f)).unwrap_or(f64::NAN)
                                 })
                                 .filter(|s| s.is_finite() && *s > 0.);
-                            let reply = actor.state.lock().unwrap().predictions.stage(
-                                host.now(),
-                                skill,
-                                server_id,
-                                action.last_stage_id,
-                                action.in_action,
-                                server_speed,
-                            );
+                            let reply =
+                                actor.reply(host, follows, skill, server_id, &action, server_speed);
                             match reply {
                                 Stage::Predicted
                                     if !(action.in_action && action.last_stage_skill_type == 2) =>
@@ -2839,7 +2903,7 @@ impl Emulator {
                                         crate::game_model::shared_packet(dispatch, ver, fields);
                                     if job == 1 {
                                         actor.helpers()?.hits.clear(host, dispatch)?;
-                                    } else {
+                                    } else if job == 3 {
                                         actor.helpers()?.zerk.cancel(host, dispatch)?;
                                     }
                                     actor.adopt(dispatch, (*event).clone())?;
@@ -3389,7 +3453,8 @@ impl Emulator {
         w: Option<f64>,
     ) -> Result<Option<bool>> {
         let action = host.kernel.core.action_snap();
-        if tracks_replies(host.kernel.library.job(), skill)
+        if (tracks_replies(host.kernel.library.job(), skill)
+            || replies::follows(host, host.kernel.library.job(), skill))
             && skill_type == 1
             && host.enabled(Some(skill))?
         {

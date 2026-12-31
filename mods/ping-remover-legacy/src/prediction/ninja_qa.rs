@@ -267,7 +267,7 @@ impl Actor {
             self.current.as_mut().unwrap().confirmed = true;
             return Tick::Idle;
         }
-        let maximum = cast.skill / 10000 == 19 && cast.retries >= 5;
+        let maximum = Self::out_of_repeats(cast);
         let delay = if maximum {
             (cast.deadline - view.now as f64).min(50.).max(0.) as u64
         } else {
@@ -363,6 +363,15 @@ impl Actor {
                 && skill / 10000 == cast.skill / 10000
                 && (view.now as f64) < cast.deadline
         })
+    }
+    /// Whether the cast shown as `local` is still being sent again.
+    pub fn repeats(&self, local: u32) -> bool {
+        self.current.as_ref().is_some_and(|cast| {
+            !cast.confirmed && cast.local_id == Some(local) && !Self::out_of_repeats(cast)
+        })
+    }
+    fn out_of_repeats(cast: &Cast) -> bool {
+        cast.skill / 10000 == 19 && cast.retries >= 5
     }
     pub fn cancel(&mut self, skill: u32) {
         if self

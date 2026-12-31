@@ -397,6 +397,13 @@ impl Actor {
                 && (view.now as f64) < cast.deadline.min(Self::late(cast, view))
         })
     }
+    /// Whether the cast shown as `local` is still being sent again.
+    pub fn repeats(&self, local: u32) -> bool {
+        self.current.as_ref().is_some_and(|cast| {
+            cast.local_id == Some(local)
+                && cast.policy.maximum.is_none_or(|maximum| cast.retries < maximum)
+        })
+    }
     pub fn real_input(&mut self, skill: u32) {
         if [2, 10].contains(&(skill / 10000)) {
             self.reset();
