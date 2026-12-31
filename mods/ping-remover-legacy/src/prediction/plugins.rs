@@ -938,6 +938,38 @@ pub(super) fn install_easy_ohs(
         }
     });
 
+    let last_ohs: Arc<Mutex<Option<(String, Arc<Value>, u64)>>> = Arc::new(Mutex::new(None));
+    let capture = last_ohs.clone();
+    host.hook_ro_for_job(
+        dispatch,
+        SLAYER,
+        "C_START_SKILL",
+        options(-100., Some(false), Some(false)),
+        move |host, _, event, _| {
+            if skill(event) / 10000 == OVERHAND_STRIKE {
+                *capture.lock().unwrap() = Some((
+                    "C_START_SKILL".to_owned(),
+                    Arc::new(event.clone()),
+                    host.now(),
+                ));
+            }
+            Ok(None)
+        },
+    )?;
+    for name in ["S_LOGIN", "S_RETURN_TO_LOBBY"] {
+        let clear = last_ohs.clone();
+        host.runtime.clone().hook_event(
+            &host.owner,
+            dispatch,
+            name,
+            options(0., None, Some(false)),
+            move |_, _| {
+                *clear.lock().unwrap() = None;
+                None
+            },
+        )?;
+    }
+
     host.hook_ro_for_job(
         dispatch,
         SLAYER,
@@ -946,6 +978,7 @@ pub(super) fn install_easy_ohs(
         move |host, _, event, _| {
             let stage_skill = skill(event);
             if !host.me(event, "gameId")
+                || id(&event["stage"]) != 0
                 || stage_skill / 10000 != OVERHAND_STRIKE
                 || stage_skill % 100 != BASE_SUBSKILL
                 || !host.kernel.settings.easy_ohs()
@@ -955,20 +988,45 @@ pub(super) fn install_easy_ohs(
                 return Ok(None);
             }
 
+            let stage_id = id(&event["id"]);
+            let triggered_at = host.now() as f64;
             log.debug(host, "EASY-OHS", vec![json!("fixing fast OHS")]);
             let player = host.kernel.library.game_id();
+            let saved = last_ohs.clone();
             host.timer(RESEND_DELAY_MS, move |host, dispatch| {
                 if host.kernel.library.job() != SLAYER
                     || !host.kernel.library.is_me(player)
                     || !host.kernel.settings.easy_ohs()
-                    || !host.enabled(None)?
+                    || !host.enabled(Some(stage_skill))?
+                    || !host.kernel.effects.has_abnormality(FAST_OVERHAND_STRIKE, false)
                 {
                     return Ok(());
                 }
-                // Read at dispatch time so a newer input takes precedence, as in the JS plugin.
+                let action = host.kernel.core.action_snap();
+                if !action.in_action
+                    || action.last_stage_id != stage_id
+                    || action.last_stage_skill != stage_skill
+                {
+                    return Ok(());
+                }
+                // Abort if the player pressed a different skill after this stage triggered.
                 let latest = host.kernel.core.last_latest_shared();
-                if let Some(name) = latest["_name"].as_str() {
-                    host.send_ref(dispatch, name, &latest)?;
+                let latest_skill = skill(&latest);
+                let latest_time = n(&latest["_time"]);
+                if latest_skill != 0
+                    && latest_skill / 10000 != OVERHAND_STRIKE
+                    && latest_time.is_finite()
+                    && latest_time >= triggered_at
+                {
+                    return Ok(());
+                }
+                let packet = saved
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .filter(|(_, _, ts)| host.now().saturating_sub(*ts) <= 1000);
+                if let Some((name, event, _)) = packet {
+                    host.send_ref(dispatch, &name, &event)?;
                 }
                 Ok(())
             })?;
@@ -1219,6 +1277,31 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                         json!({"skill":event["skill"],"cooldown":0}),
                     )?;
                 }
+                let now = host.now() as f64;
+                let shown_linked: Vec<u32> = {
+                    let shown = &crest_state.lock().unwrap().shown;
+                    linked_skills(host, skill_id)
+                        .into_iter()
+                        .filter(|&linked| {
+                            linked != skill_id
+                                && (shown.contains_key(&linked)
+                                    || host
+                                        .kernel
+                                        .core
+                                        .cooldown_snap(linked, true)
+                                        .is_some_and(|cd| cd.time + cd.cooldown > now))
+                        })
+                        .collect()
+                };
+                for linked in shown_linked {
+                    if host.kernel.core.is_on_cooldown(linked, None)? {
+                        host.send(
+                            dispatch,
+                            "S_DECREASE_COOLTIME_SKILL",
+                            json!({"skill":linked,"cooldown":0}),
+                        )?;
+                    }
+                }
             }
             Ok(None)
         },
@@ -1326,7 +1409,8 @@ pub fn install_cooldown(host: &Host, dispatch: &mut Dispatch) -> Result<()> {
                 || (host.kernel.library.job() == 3 && skill / 10000 == 8)
                 || (host.kernel.library.job() == 2
                     && skill / 10000 == 8
-                    && host.kernel.effects.has_abnormality(300805, false))
+                    && (host.kernel.effects.has_abnormality(300805, false)
+                        || host.kernel.effects.has_abnormality(300801, false)))
             {
                 return Ok(None);
             }
@@ -2440,14 +2524,16 @@ mod tests {
     }
 
     #[test]
-    fn easy_ohs_resends_the_latest_skill_packet_after_one_millisecond() {
+    fn easy_ohs_resends_ohs_after_one_millisecond_and_never_duplicates_other_skills() {
         let Some(mut rig) = easy_ohs_rig(2) else { return; };
         rig.packet(
             "S_ABNORMALITY_BEGIN",
             json!({"target":111,"source":111,"id":301604,"duration":3000,"stacks":1}),
             true,
         );
-        rig.packet("C_START_SKILL", json!({"skill":80100}), false);
+        let ohs = rig
+            .packet("C_START_SKILL", json!({"skill":80100}), false)
+            .unwrap();
         rig.packet(
             "S_ACTION_STAGE",
             json!({"gameId":111,"id":7,"skill":80100,"stage":0,"speed":1}),
@@ -2456,20 +2542,29 @@ mod tests {
         rig.advance(0);
         assert!(rig.dispatch.emitted_packets.is_empty());
 
-        let latest = rig
-            .packet(
-                "C_START_TARGETED_SKILL",
-                json!({"skill":270100,"target":222,"loc":{"x":10,"y":20,"z":30}}),
-                false,
-            )
-            .unwrap();
         rig.advance(1);
         let packets = &rig.dispatch.emitted_packets;
         assert_eq!(packets.len(), 1);
         assert!(packets[0].outgoing && packets[0].fake);
-        assert_eq!(packets[0].data, latest);
+        assert_eq!(packets[0].data, ohs);
         rig.advance(20);
         assert_eq!(rig.dispatch.emitted_packets.len(), 1);
+
+        // If the player presses a non-OHS skill before the 1ms fallback fires,
+        // easy_ohs must abort instead of duplicating the non-OHS skill.
+        rig.dispatch.emitted_packets.clear();
+        rig.packet(
+            "S_ACTION_STAGE",
+            json!({"gameId":111,"id":8,"skill":80100,"stage":0,"speed":1}),
+            true,
+        );
+        rig.packet(
+            "C_START_TARGETED_SKILL",
+            json!({"skill":270100,"target":222,"loc":{"x":10,"y":20,"z":30}}),
+            false,
+        );
+        rig.advance(21);
+        assert!(rig.dispatch.emitted_packets.is_empty());
     }
 
     #[test]

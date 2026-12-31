@@ -314,6 +314,7 @@ pub struct Frame {
     pub ping_avg: f64,
     pub patch: u32,
     pub toolbox: bool,
+    pub easy_ohs: bool,
     pub cooldown: Arc<dyn Fn(u32, Option<u32>) -> Result<bool> + Send + Sync>,
     pub crowd_control: Arc<dyn Fn(u32) -> Result<i32> + Send + Sync>,
     pub shield_counter: Arc<dyn Fn(u32) -> bool + Send + Sync>,

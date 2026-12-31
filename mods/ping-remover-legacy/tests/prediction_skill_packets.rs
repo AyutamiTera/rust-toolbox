@@ -127,6 +127,7 @@ fn predicted_stages_ends_arrows_geometry_and_effect_mutations_match_original_pac
             ping_avg: 50.,
             patch,
             toolbox: true,
+            easy_ohs: false,
             cooldown: Arc::new(|_, _| panic!("Packet emission must not query cast legality")),
             crowd_control: Arc::new(|_| panic!("Packet emission must not query crowd control")),
             shield_counter: Arc::new(|_| panic!("Packet emission must not query Shield Counter")),

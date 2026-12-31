@@ -107,12 +107,29 @@ struct GeneratedGuard {
     end_type: i32,
 }
 
+#[derive(Clone)]
+struct SlayerOhs {
+    local_id: u32,
+    skill: u32,
+    input: Input,
+    previous_server_id: u32,
+    needs_conversion: bool,
+    convert_sent: bool,
+    confirmed_server_id: Option<u32>,
+    rescued_server_id: Option<u32>,
+}
+
 struct State {
     generation: u64,
     predictions: Prediction,
     lancer: lancer::Lancer,
     charge: Option<Charge>,
     sorc_ap: Option<SorcArcanePulse>,
+    slayer_ohs: Option<SlayerOhs>,
+    slayer_ohs_convert_timer: Option<u64>,
+    slayer_ohs_rescue_timer: Option<u64>,
+    last_slayer_ohs_input: Option<(u64, Input)>,
+    last_rescued_slow_ohs_server_id: Option<u32>,
     ninja_reconciled_stages: VecDeque<NinjaReconciledStage>,
     unpredicted_leaves: Option<UnpredictedLeaves>,
     early_leaves: Option<EarlyLeaves>,
@@ -252,6 +269,11 @@ impl Emulator {
                 lancer: lancer::Lancer::default(),
                 charge: None,
                 sorc_ap: None,
+                slayer_ohs: None,
+                slayer_ohs_convert_timer: None,
+                slayer_ohs_rescue_timer: None,
+                last_slayer_ohs_input: None,
+                last_rescued_slow_ohs_server_id: None,
                 ninja_reconciled_stages: VecDeque::new(),
                 unpredicted_leaves: None,
                 early_leaves: None,
@@ -1005,7 +1027,11 @@ impl Emulator {
                 *skill = skill.checked_add(1).context("Granted skill ID exhausted")?;
             }
         }
+        let ohs_pushed_back = self.host.kernel.library.job() == 2
+            && plan.has("easyOhs")
+            && plan.time.is_some_and(|time| time < 0.);
         if flushed_guard
+            || ohs_pushed_back
             || plan.kind != initial.kind
             || plan.skill != initial.skill
             || plan.has("failed") != initial.has("failed")
@@ -1613,6 +1639,46 @@ impl Emulator {
                 );
             }
         }
+        let mut slayer_ohs_easy = false;
+        if job == 2 {
+            if skill / 10000 == 8 && skill % 100 == 30 {
+                let next = self.host.kernel.core.action_snap();
+                if next.in_action
+                    && next.last_stage_skill == skill
+                    && next.last_stage_id != prev_last_stage_id
+                {
+                    let local_id = next.last_stage_id;
+                    let needs_conversion = plan.has("easyOhs")
+                        && sent_to_server
+                        && self.host.kernel.settings.easy_ohs();
+                    slayer_ohs_easy = needs_conversion;
+                    let (old_convert, old_rescue) = {
+                        let mut state = self.state.lock().unwrap();
+                        state.slayer_ohs = Some(SlayerOhs {
+                            local_id,
+                            skill,
+                            input: cast.input.clone(),
+                            previous_server_id: prev_server_stage_id,
+                            needs_conversion,
+                            convert_sent: false,
+                            confirmed_server_id: None,
+                            rescued_server_id: None,
+                        });
+                        (
+                            state.slayer_ohs_convert_timer.take(),
+                            state.slayer_ohs_rescue_timer.take(),
+                        )
+                    };
+                    self.host.cancel(old_convert);
+                    self.host.cancel(old_rescue);
+                    if needs_conversion {
+                        self.schedule_slayer_ohs_convert(local_id, cast.input.clone(), gen)?;
+                    }
+                }
+            } else {
+                self.clear_slayer_ohs();
+            }
+        }
         if h.qa.start(&self.host, ninja)?
             || h.flatten.start(&self.host, cast.flatten)?
             || recovery
@@ -1629,7 +1695,11 @@ impl Emulator {
         {
             return Ok(());
         }
-        let (count, delay, future) = self.host.retry_params(skill);
+        let (mut count, mut delay, future) = self.host.retry_params(skill);
+        if slayer_ohs_easy {
+            delay = delay.min(15);
+            count = count.max(5);
+        }
         let action = self.host.kernel.core.action_snap();
         if job == 1
             && tracked
@@ -1688,6 +1758,25 @@ impl Emulator {
             if action.last_stage_id_opt() != local {
                 return Ok(());
             }
+            let slayer_ohs_needs_convert = if host.kernel.library.job() == 2
+                && cast.input.skill() / 10000 == 8
+            {
+                let state = actor.state.lock().unwrap();
+                if let Some(ohs) = state
+                    .slayer_ohs
+                    .as_ref()
+                    .filter(|ohs| Some(ohs.local_id) == local)
+                {
+                    if ohs.confirmed_server_id.is_some() {
+                        return Ok(());
+                    }
+                    ohs.needs_conversion
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             if replies::follows(host, host.kernel.library.job(), cast.input.skill())
                 && action
                     .last_stage_id_opt()
@@ -1720,6 +1809,14 @@ impl Emulator {
                 return Ok(());
             }
             actor.send_raw_input(dispatch, &cast.input)?;
+            if slayer_ohs_needs_convert
+                && host.kernel.settings.easy_ohs()
+                && host.kernel.effects.has_abnormality(301604, false)
+            {
+                if let Some(local_id) = local {
+                    actor.schedule_slayer_ohs_convert(local_id, cast.input.clone(), gen)?;
+                }
+            }
             actor.retry_generic(
                 cast.clone(),
                 left - 1,
@@ -1863,6 +1960,18 @@ impl Emulator {
                 return Ok(Some(false));
             }
         }
+        // Intercept transient/stuck server slow OHS (8xx00) while 301604 and easy_ohs
+        // are active BEFORE generic reply matching, so it never invalidates/adopts over
+        // the predicted fast 8xx30 stage waiting for its confirmation 1ms later.
+        if job == 2
+            && event["stage"] == 0
+            && event["skill"]["type"] == 1
+            && skill / 10000 == 8
+            && skill % 100 == 0
+            && self.handle_slayer_slow_ohs(host, event, &action)?
+        {
+            return Ok(Some(false));
+        }
         let follows = replies::follows(host, job, skill);
         if (follows || tracks_replies(job, skill))
             && event["stage"] == 0
@@ -1894,11 +2003,17 @@ impl Emulator {
                             .adopted(server, local, server_speed);
                     }
                     self.sync_server_start(server)?;
+                    if job == 2 && skill / 10000 == 8 && skill % 100 == 30 {
+                        self.handle_slayer_ohs_confirm(host, event, &action)?;
+                    }
                     return Ok(Some(false));
                 }
                 Stage::Speed => {
                     self.sync_server_start(server)?;
                     self.sync_server_speed(event, true)?;
+                    if job == 2 && skill / 10000 == 8 && skill % 100 == 30 {
+                        self.handle_slayer_ohs_confirm(host, event, &action)?;
+                    }
                     return Ok(Some(false));
                 }
                 Stage::Correct => {
@@ -1908,6 +2023,8 @@ impl Emulator {
                         self.helpers()?.hits.clear(host, dispatch)?;
                     } else if job == 3 {
                         self.helpers()?.zerk.cancel(host, dispatch)?;
+                    } else if job == 2 && skill / 10000 == 8 && skill % 100 == 30 {
+                        self.clear_slayer_ohs();
                     }
                     self.adopt(dispatch, event.clone())?;
                     let local = host.kernel.core.action_snap().last_stage_id;
@@ -2044,6 +2161,15 @@ impl Emulator {
                 false,
             )?;
             self.adopt(dispatch, event.clone())?;
+            return Ok(Some(false));
+        }
+        if job == 2
+            && event["stage"] == 0
+            && event["skill"]["type"] == 1
+            && skill / 10000 == 8
+            && skill % 100 == 30
+            && self.handle_slayer_ohs_confirm(host, event, &action)?
+        {
             return Ok(Some(false));
         }
         if host.kernel.library.job() != 9
@@ -2848,87 +2974,99 @@ impl Emulator {
                                 return Ok(Some(false));
                             }
                         }
-                        let follows = replies::follows(host, job, skill);
-                        if (follows || tracks_replies(job, skill)) && stage == 0 {
-                            let server_speed = actor
-                                .stage_speed_is_real(skill)
-                                .then(|| {
-                                    f_st_speed.and_then(|f| r.read_f64(f)).unwrap_or(f64::NAN)
-                                })
-                                .filter(|s| s.is_finite() && *s > 0.);
-                            let reply =
-                                actor.reply(host, follows, skill, server_id, &action, server_speed);
-                            match reply {
-                                Stage::Predicted
-                                    if !(action.in_action && action.last_stage_skill_type == 2) =>
-                                {
-                                    actor.sync_server_start(server_id)?;
-                                    return Ok(Some(false));
-                                }
-                                Stage::Predicted => {
-                                    let ver = view.version();
-                                    let fields = view.parsed(dispatch)?;
-                                    let event =
-                                        crate::game_model::shared_packet(dispatch, ver, fields);
-                                    let end_type = end_type_for_current(&action, 9);
-                                    host.end(
-                                        dispatch,
-                                        action.last_stage_skill,
-                                        end_type,
-                                        Some(point(&event["loc"])),
-                                        false,
-                                    )?;
-                                    actor.adopt(dispatch, (*event).clone())?;
-                                    let local = host.kernel.core.action_snap().last_stage_id;
-                                    actor.state.lock().unwrap().predictions.adopted(
-                                        server_id,
-                                        local,
-                                        server_speed,
-                                    );
-                                    return Ok(Some(false));
-                                }
-                                Stage::Speed => {
-                                    let ver = view.version();
-                                    let fields = view.parsed(dispatch)?;
-                                    let event =
-                                        crate::game_model::shared_packet(dispatch, ver, fields);
-                                    actor.sync_server_start(server_id)?;
-                                    actor.sync_server_speed(&event, true)?;
-                                    return Ok(Some(false));
-                                }
-                                Stage::Correct => {
-                                    let ver = view.version();
-                                    let fields = view.parsed(dispatch)?;
-                                    let event =
-                                        crate::game_model::shared_packet(dispatch, ver, fields);
-                                    if job == 1 {
-                                        actor.helpers()?.hits.clear(host, dispatch)?;
-                                    } else if job == 3 {
-                                        actor.helpers()?.zerk.cancel(host, dispatch)?;
+                        let is_slayer_ohs = job == 2
+                            && stage == 0
+                            && skill / 10000 == 8
+                            && matches!(skill % 100, 0 | 30);
+                        if !is_slayer_ohs {
+                            let follows = replies::follows(host, job, skill);
+                            if (follows || tracks_replies(job, skill)) && stage == 0 {
+                                let server_speed = actor
+                                    .stage_speed_is_real(skill)
+                                    .then(|| {
+                                        f_st_speed.and_then(|f| r.read_f64(f)).unwrap_or(f64::NAN)
+                                    })
+                                    .filter(|s| s.is_finite() && *s > 0.);
+                                let reply = actor
+                                    .reply(host, follows, skill, server_id, &action, server_speed);
+                                match reply {
+                                    Stage::Predicted
+                                        if !(action.in_action
+                                            && action.last_stage_skill_type == 2) =>
+                                    {
+                                        actor.sync_server_start(server_id)?;
+                                        return Ok(Some(false));
                                     }
-                                    actor.adopt(dispatch, (*event).clone())?;
-                                    let local = host.kernel.core.action_snap().last_stage_id;
-                                    actor.state.lock().unwrap().predictions.adopted(
-                                        server_id,
-                                        local,
-                                        server_speed,
-                                    );
-                                    return Ok(Some(false));
+                                    Stage::Predicted => {
+                                        let ver = view.version();
+                                        let fields = view.parsed(dispatch)?;
+                                        let event = crate::game_model::shared_packet(
+                                            dispatch, ver, fields,
+                                        );
+                                        let end_type = end_type_for_current(&action, 9);
+                                        host.end(
+                                            dispatch,
+                                            action.last_stage_skill,
+                                            end_type,
+                                            Some(point(&event["loc"])),
+                                            false,
+                                        )?;
+                                        actor.adopt(dispatch, (*event).clone())?;
+                                        let local =
+                                            host.kernel.core.action_snap().last_stage_id;
+                                        actor.state.lock().unwrap().predictions.adopted(
+                                            server_id,
+                                            local,
+                                            server_speed,
+                                        );
+                                        return Ok(Some(false));
+                                    }
+                                    Stage::Speed => {
+                                        let ver = view.version();
+                                        let fields = view.parsed(dispatch)?;
+                                        let event = crate::game_model::shared_packet(
+                                            dispatch, ver, fields,
+                                        );
+                                        actor.sync_server_start(server_id)?;
+                                        actor.sync_server_speed(&event, true)?;
+                                        return Ok(Some(false));
+                                    }
+                                    Stage::Correct => {
+                                        let ver = view.version();
+                                        let fields = view.parsed(dispatch)?;
+                                        let event = crate::game_model::shared_packet(
+                                            dispatch, ver, fields,
+                                        );
+                                        if job == 1 {
+                                            actor.helpers()?.hits.clear(host, dispatch)?;
+                                        } else if job == 3 {
+                                            actor.helpers()?.zerk.cancel(host, dispatch)?;
+                                        }
+                                        actor.adopt(dispatch, (*event).clone())?;
+                                        let local =
+                                            host.kernel.core.action_snap().last_stage_id;
+                                        actor.state.lock().unwrap().predictions.adopted(
+                                            server_id,
+                                            local,
+                                            server_speed,
+                                        );
+                                        return Ok(Some(false));
+                                    }
+                                    Stage::Unknown => {}
                                 }
-                                Stage::Unknown => {}
                             }
-                        }
-                        // Fast path for non-tracked predicted classes when no adoption/chain-end applies.
-                        let is_ninja_reconciled =
-                            job == 11 && [210150, 210151, 30840].contains(&skill);
-                        let needs_adopt = stage == 0
-                            && action.in_action
-                            && (action.in_special_action
-                                || action.last_stage_skill_type == 2
-                                || !host.enabled(Some(action.last_stage_skill))?);
-                        let needs_end4 = job != 9 && stage == 0 && action.server_end_type == 4;
-                        if !is_ninja_reconciled && !needs_adopt && !needs_end4 {
-                            return Ok(Some(false));
+                            // Fast path for non-tracked predicted classes when no adoption/chain-end applies.
+                            let is_ninja_reconciled =
+                                job == 11 && [210150, 210151, 30840].contains(&skill);
+                            let needs_adopt = stage == 0
+                                && action.in_action
+                                && (action.in_special_action
+                                    || action.last_stage_skill_type == 2
+                                    || !host.enabled(Some(action.last_stage_skill))?);
+                            let needs_end4 = job != 9 && stage == 0 && action.server_end_type == 4;
+                            if !is_ninja_reconciled && !needs_adopt && !needs_end4 {
+                                return Ok(Some(false));
+                            }
                         }
                     }
                 }
@@ -3396,7 +3534,7 @@ impl Emulator {
     }
     fn reset_requests(&self) {
         self.stop_animation();
-        let early_timer = {
+        let (early_timer, ohs_convert_timer, ohs_rescue_timer) = {
             let mut state = self.state.lock().unwrap();
             state.generation = state.generation.wrapping_add(1);
             state.first_throw = None;
@@ -3409,6 +3547,9 @@ impl Emulator {
             state.lancer = lancer::Lancer::default();
             state.charge = None;
             state.sorc_ap = None;
+            state.slayer_ohs = None;
+            state.last_slayer_ohs_input = None;
+            state.last_rescued_slow_ohs_server_id = None;
             state.generated_guard = None;
             self.has_queued.store(false, Ordering::Release);
             self.has_early_leaves.store(false, Ordering::Release);
@@ -3427,9 +3568,249 @@ impl Emulator {
             state.grant_until = 0.;
             state.skip_adjust = false;
             state.increment = false;
-            state.early_leaves_timer.take()
+            (
+                state.early_leaves_timer.take(),
+                state.slayer_ohs_convert_timer.take(),
+                state.slayer_ohs_rescue_timer.take(),
+            )
         };
         self.host.cancel(early_timer);
+        self.host.cancel(ohs_convert_timer);
+        self.host.cancel(ohs_rescue_timer);
+    }
+    fn clear_slayer_ohs(&self) {
+        let (convert_timer, rescue_timer) = {
+            let mut state = self.state.lock().unwrap();
+            state.slayer_ohs = None;
+            (
+                state.slayer_ohs_convert_timer.take(),
+                state.slayer_ohs_rescue_timer.take(),
+            )
+        };
+        self.host.cancel(convert_timer);
+        self.host.cancel(rescue_timer);
+    }
+    fn schedule_slayer_ohs_convert(
+        self: &Arc<Self>,
+        local_id: u32,
+        input: Input,
+        gen: u64,
+    ) -> Result<()> {
+        let actor = self.clone();
+        let timer = self.host.timer(1., move |host, dispatch| {
+            if actor.closed.load(Ordering::Acquire)
+                || host.kernel.library.job() != 2
+                || !host.kernel.library.alive()
+                || !host.kernel.can_cast()
+                || !host.kernel.settings.easy_ohs()
+                || !host.enabled(Some(input.skill()))?
+                || !host.kernel.effects.has_abnormality(301604, false)
+            {
+                return Ok(());
+            }
+            let action = host.kernel.core.action_snap();
+            if !action.in_action || action.last_stage_id != local_id {
+                return Ok(());
+            }
+            let should_send = {
+                let mut state = actor.state.lock().unwrap();
+                if state.generation != gen {
+                    false
+                } else if let Some(ohs) = state
+                    .slayer_ohs
+                    .as_mut()
+                    .filter(|ohs| ohs.local_id == local_id && ohs.confirmed_server_id.is_none())
+                {
+                    ohs.convert_sent = true;
+                    state.slayer_ohs_convert_timer = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_send {
+                actor.send_raw_input(dispatch, &input)?;
+            }
+            Ok(())
+        })?;
+        let cancel = {
+            let mut state = self.state.lock().unwrap();
+            if state.generation == gen
+                && state
+                    .slayer_ohs
+                    .as_ref()
+                    .is_some_and(|ohs| ohs.local_id == local_id && ohs.confirmed_server_id.is_none())
+            {
+                state.slayer_ohs_convert_timer.replace(timer)
+            } else {
+                Some(timer)
+            }
+        };
+        self.host.cancel(cancel);
+        Ok(())
+    }
+    fn handle_slayer_ohs_confirm(
+        self: &Arc<Self>,
+        host: &Host,
+        event: &Value,
+        action: &super::state::ActionState,
+    ) -> Result<bool> {
+        let skill = id(&event["skill"]);
+        let server_id = id(&event["id"]);
+        let (matched, convert_timer, rescue_timer) = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(ohs) = state.slayer_ohs.as_mut().filter(|ohs| {
+                action.in_action
+                    && action.last_stage_id == ohs.local_id
+                    && action.last_stage_skill == skill
+                    && ohs.skill == skill
+                    && server_id != 0
+                    && server_id != ohs.previous_server_id
+                    && ohs.confirmed_server_id.is_none()
+            }) {
+                ohs.confirmed_server_id = Some(server_id);
+                (
+                    true,
+                    state.slayer_ohs_convert_timer.take(),
+                    state.slayer_ohs_rescue_timer.take(),
+                )
+            } else if action.in_action && action.last_stage_skill == skill {
+                (false, None, state.slayer_ohs_rescue_timer.take())
+            } else {
+                (false, None, None)
+            }
+        };
+        self.host.cancel(convert_timer);
+        self.host.cancel(rescue_timer);
+        if matched {
+            self.sync_server_speed(event, true)?;
+            if let Some(ping) = host.kernel.ping.typical() {
+                let lag = host.now() as f64 - action.last_stage_time - ping;
+                if lag > 10.
+                    && host
+                        .kernel
+                        .core
+                        .delay_action_start(action.last_stage_id, lag.min(300.) as u64)
+                {
+                    let speed = host.kernel.core.action_snap().speed_real;
+                    self.resync_timers(speed, true)?;
+                }
+            }
+            return Ok(true);
+        }
+        Ok(action.in_action && action.last_stage_skill == skill)
+    }
+    fn handle_slayer_slow_ohs(
+        self: &Arc<Self>,
+        host: &Host,
+        event: &Value,
+        action: &super::state::ActionState,
+    ) -> Result<bool> {
+        let skill = id(&event["skill"]);
+        if !host.kernel.settings.easy_ohs()
+            || !host.enabled(Some(skill))?
+            || !(host.kernel.effects.has_abnormality(301604, true)
+                || host.kernel.effects.has_abnormality(301604, false))
+        {
+            return Ok(false);
+        }
+        let server_id = id(&event["id"]);
+        let now = host.now();
+        let (plan, gen) = {
+            let mut state = self.state.lock().unwrap();
+            let gen = state.generation;
+            let convert_in_flight = state.slayer_ohs_convert_timer.is_some();
+            if let Some(ohs) = state.slayer_ohs.as_mut().filter(|ohs| {
+                action.in_action
+                    && action.last_stage_id == ohs.local_id
+                    && action.last_stage_skill / 10000 == 8
+                    && ohs.confirmed_server_id.is_none()
+            }) {
+                if server_id != 0 && ohs.rescued_server_id == Some(server_id) {
+                    return Ok(true);
+                }
+                ohs.rescued_server_id = (server_id != 0).then_some(server_id);
+                let delay = if ohs.convert_sent || convert_in_flight {
+                    8.
+                } else {
+                    1.
+                };
+                (Some((ohs.input.clone(), delay, Some(ohs.local_id))), gen)
+            } else if let Some((_, saved)) = state
+                .last_slayer_ohs_input
+                .as_ref()
+                .filter(|(ts, _)| now.saturating_sub(*ts) <= 1000)
+                .cloned()
+            {
+                if server_id != 0 && state.last_rescued_slow_ohs_server_id == Some(server_id) {
+                    return Ok(true);
+                }
+                state.last_rescued_slow_ohs_server_id = (server_id != 0).then_some(server_id);
+                (Some((saved, 1., None)), gen)
+            } else {
+                (None, gen)
+            }
+        };
+        let Some((input, delay, expected_local)) = plan else {
+            return Ok(true);
+        };
+        let actor = self.clone();
+        let timer = self.host.timer(delay, move |host, dispatch| {
+            if actor.closed.load(Ordering::Acquire)
+                || host.kernel.library.job() != 2
+                || !host.kernel.library.alive()
+                || !host.kernel.can_cast()
+                || !host.kernel.settings.easy_ohs()
+                || !host.enabled(Some(input.skill()))?
+                || !(host.kernel.effects.has_abnormality(301604, true)
+                    || host.kernel.effects.has_abnormality(301604, false))
+            {
+                return Ok(());
+            }
+            let action = host.kernel.core.action_snap();
+            if server_id != 0
+                && (action.server_stage_id != server_id || action.server_in_action == Some(false))
+            {
+                return Ok(());
+            }
+            let should_send = {
+                let mut state = actor.state.lock().unwrap();
+                if state.generation != gen {
+                    false
+                } else if let Some(local_id) = expected_local {
+                    let ok = state.slayer_ohs.as_ref().is_some_and(|ohs| {
+                        ohs.local_id == local_id && ohs.confirmed_server_id.is_none()
+                    });
+                    if ok {
+                        state.slayer_ohs_rescue_timer = None;
+                    }
+                    ok
+                } else {
+                    state.slayer_ohs_rescue_timer = None;
+                    true
+                }
+            };
+            if should_send {
+                if host.kernel.settings.debug() {
+                    if let Ok(h) = actor.helpers() {
+                        h.log
+                            .debug(host, "EASY-OHS", vec![json!("rescued server slow OHS")]);
+                    }
+                }
+                actor.send_raw_input(dispatch, &input)?;
+            }
+            Ok(())
+        })?;
+        let cancel = {
+            let mut state = self.state.lock().unwrap();
+            if state.generation == gen {
+                state.slayer_ohs_rescue_timer.replace(timer)
+            } else {
+                Some(timer)
+            }
+        };
+        self.host.cancel(cancel);
+        Ok(true)
     }
     fn reset_session(&self) {
         self.reset_requests();
@@ -3607,6 +3988,10 @@ impl Emulator {
         let req_skill_init = input.skill();
         let press_opt = input.press_opt();
         let cont = input.is_continue();
+        if job == 2 && !fake && name == "C_START_SKILL" && req_skill_init / 10000 == 8 {
+            self.state.lock().unwrap().last_slayer_ohs_input =
+                Some((self.host.now(), input.clone()));
+        }
         if job == 11
             && !fake
             && (name != "C_START_SKILL" || cont || !matches!(req_skill_init, 210100 | 30800))

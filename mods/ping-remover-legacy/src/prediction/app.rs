@@ -32,6 +32,7 @@ pub(super) mod tests {
     mod point_blank;
     mod archer;
     mod brawler;
+    mod slayer;
     mod sorcerer;
     mod replies;
     pub(in crate::prediction) struct NoInput;
