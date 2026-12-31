@@ -1253,11 +1253,13 @@ impl Emulator {
                 && result.is_some_and(|r| r < -4)
             {
                 let action = self.host.kernel.core.action_snap();
+                let playing = action.last_stage_skill / 10000;
                 if !action.in_action
-                    || action.last_stage_skill / 10000 != cast.input.skill() / 10000
+                    || ![cast.input.skill() / 10000, skill / 10000].contains(&playing)
                 {
                     self.state.lock().unwrap().predictions.missed(
                         cast.input.skill(),
+                        skill,
                         action.last_stage_id,
                         action.server_stage_id,
                         self.host
@@ -1516,10 +1518,11 @@ impl Emulator {
         });
         if sent_to_server && replies::follows(&self.host, job, skill) {
             let request = cast.input.skill();
+            let held = cast.input.name == "C_PRESS_SKILL";
             let sent = self.host.now();
             if stage_delay == 0 {
                 self.remember_cast(
-                    sent, request, skill, prev_last_stage_id, parent, prev_server_stage_id,
+                    sent, request, skill, prev_last_stage_id, parent, prev_server_stage_id, held,
                 );
             } else {
                 // Headlong Rush appears a moment after it is sent.
@@ -1528,6 +1531,7 @@ impl Emulator {
                     if actor.state.lock().unwrap().generation == gen {
                         actor.remember_cast(
                             sent, request, skill, prev_last_stage_id, parent, prev_server_stage_id,
+                            held,
                         );
                     }
                     Ok(())
@@ -2689,6 +2693,7 @@ impl Emulator {
                 if let Some(local) = wrong {
                     state.predictions.retire(local);
                     state.predictions.missed(
+                        skill,
                         skill,
                         local,
                         action.server_stage_id,

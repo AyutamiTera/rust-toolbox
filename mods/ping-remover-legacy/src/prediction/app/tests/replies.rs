@@ -221,3 +221,186 @@ fn a_position_is_only_corrected_by_the_same_skill() {
     assert!(!location(&mut r, 400.));
     g.close(&mut r.dispatch).unwrap();
 }
+
+/// Plays `skill` on a server that refuses it until `busy` ms after the first request. Returns what
+/// was on screen, each time that changed.
+fn play(r: &mut Rig, skill: u32, ping: u64, busy: u64, until: u64) -> Vec<Option<u32>> {
+    let from = r.host.now() - START;
+    let mut seen: Vec<Option<u32>> = vec![];
+    let mut answers = std::collections::VecDeque::<(u64, bool)>::new();
+    let (mut first, mut accepted) = (None, false);
+    r.dispatch.emitted_packets.clear();
+    press(r, skill);
+    for time in from..from + until {
+        if time > from {
+            r.advance(time);
+        }
+        while answers.front().is_some_and(|(at, _)| *at == time) {
+            if answers.pop_front().unwrap().1 {
+                let playing = seen.iter().flatten().next().copied().unwrap();
+                let speed = r.host.kernel.core.action_snap().speed_real;
+                stage(r, 900, playing, speed, 0.);
+            } else {
+                refuse(r, skill);
+            }
+        }
+        if seen.last() != Some(&shown(r)) {
+            seen.push(shown(r));
+        }
+        for (name, _) in take(r) {
+            if name == "C_START_SKILL" {
+                let yes = !accepted && time >= *first.get_or_insert(time) + busy;
+                accepted |= yes;
+                answers.push_back((time + ping, yes));
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_ninja_skill_stays_for_as_long_as_it_is_repeated() {
+    // The ninja modules repeat a skill until the server takes it, much longer than the others.
+    for skill in [50100, 80100, 90100, 160100, 180100, 230100] {
+        let (mut r, g) = rig(11, "ninja", "female/elin/Ninja", 100.);
+        assert_eq!(play(&mut r, skill, 100, 200, 350), [None, Some(skill)]);
+        g.close(&mut r.dispatch).unwrap();
+    }
+    // This one is only repeated for a moment. Without a yes it is taken back.
+    let (mut r, g) = rig(11, "ninja", "female/elin/Ninja", 100.);
+    assert_eq!(play(&mut r, 170100, 100, 10000, 700), [None, Some(170100), None]);
+    g.close(&mut r.dispatch).unwrap();
+}
+
+fn buffed(job: u32, class: &str, file: &str, buff: u32) -> (Rig, Arc<Graph>) {
+    let (mut r, g) = rig(job, class, file, 60.);
+    *r.records.lock().unwrap() = json!({"abnormality":{(buff.to_string()):{"id":buff,"time":20000,"bySkillCategory":[],"AbnormalityEffect":[]}}});
+    r.packet(
+        "S_ABNORMALITY_BEGIN",
+        json!({"target":111,"source":111,"id":buff,"duration":20000,"stacks":1}),
+        false,
+    );
+    (r, g)
+}
+
+#[test]
+fn a_skill_that_a_buff_turned_into_another_one_is_recognized() {
+    let warrior = (0, "warrior", "male/human/Warrior");
+    for ((job, class, file), pressed, played, buff) in [
+        (warrior, 40900, 360100, 100801),
+        (warrior, 281000, 390100, 100201),
+        (warrior, 300900, 380100, 100801),
+        ((4, "sorcerer", "male/human/Sorcerer"), 61000, 320100, 500150),
+        ((9, "gunner", "female/elin/Gunner"), 10100, 420101, 10152340),
+        ((10, "brawler", "female/elin/Brawler"), 270100, 240131, 31120),
+    ] {
+        let (mut r, g) = buffed(job, class, file, buff);
+        assert_eq!(play(&mut r, pressed, 60, 60, 400), [None, Some(played)]);
+        g.close(&mut r.dispatch).unwrap();
+        // Refused for good, it stops like any other.
+        let (mut r, g) = buffed(job, class, file, buff);
+        assert_eq!(play(&mut r, pressed, 60, 10000, 400), [None, Some(played), None]);
+        g.close(&mut r.dispatch).unwrap();
+    }
+    // Pressed too early here, but not for the server.
+    let (mut r, g) = buffed(0, "warrior", "male/human/Warrior", 100801);
+    press(&mut r, 110100);
+    wait(&mut r, 70);
+    stage(&mut r, 900, 110100, 1.4, 0.);
+    wait(&mut r, 80);
+    r.dispatch.emitted_packets.clear();
+    press(&mut r, 300900);
+    wait(&mut r, 100);
+    let out = take(&mut r);
+    assert!(out.iter().any(|(name, _)| name == "S_CANNOT_START_SKILL"));
+    assert!(out.iter().any(|(name, _)| name == "C_START_SKILL"));
+    stage(&mut r, 901, 380130, 1.4, 0.);
+    wait(&mut r, 150);
+    assert_eq!(shown(&r), Some(380130));
+    g.close(&mut r.dispatch).unwrap();
+}
+
+#[test]
+fn an_evasive_roll_is_brought_back_too_but_not_a_block_that_is_over() {
+    let (mut r, g) = rig(0, "warrior", "male/human/Warrior", 60.);
+    press(&mut r, 20100);
+    wait(&mut r, 70);
+    let playing = shown(&r).unwrap();
+    refuse(&mut r, 20100);
+    wait(&mut r, 250);
+    assert_eq!(shown(&r), None);
+    stage(&mut r, 900, playing, 1.4, 150.);
+    wait(&mut r, 260);
+    assert_eq!(shown(&r), Some(playing));
+    g.close(&mut r.dispatch).unwrap();
+
+    let (mut r, g) = rig(0, "warrior", "male/human/Warrior", 60.);
+    let key = |r: &mut Rig, press: bool| {
+        r.packet(
+            "C_PRESS_SKILL",
+            json!({"skill":200200,"press":press,"loc":{"x":100.,"y":100.,"z":0.},"dest":{"x":0.,"y":0.,"z":0.},"w":0.}),
+            false,
+        );
+    };
+    key(&mut r, true);
+    wait(&mut r, 70);
+    let playing = shown(&r).unwrap();
+    refuse(&mut r, 200200);
+    wait(&mut r, 250);
+    key(&mut r, false);
+    wait(&mut r, 260);
+    stage(&mut r, 900, playing, 1.4, 0.);
+    wait(&mut r, 270);
+    assert_eq!(shown(&r), None);
+    g.close(&mut r.dispatch).unwrap();
+}
+
+/// Whether the server gets to know that the player is at `x`.
+fn tells(r: &mut Rig, x: f64) -> bool {
+    r.packet(
+        "C_PLAYER_LOCATION",
+        json!({"loc":{"x":x,"y":100.,"z":0.},"dest":{"x":x,"y":100.,"z":0.},"w":0.}),
+        false,
+    )
+    .is_some()
+}
+
+#[test]
+fn a_dash_that_never_happened_does_not_move_the_player_for_the_server() {
+    // Lancer and Berserker aren't put back when a dash is refused.
+    for (job, class, file, first, dash, at) in [
+        (1, "lancer", "male/human/Lancer", 50100, 260100, 500),
+        (3, "berserker", "male/human/Berserker", 10100, 250100, 300),
+    ] {
+        let (mut r, g) = rig(job, class, file, 100.);
+        press(&mut r, first);
+        wait(&mut r, 110);
+        let playing = shown(&r).unwrap();
+        stage(&mut r, 900, playing, 1.4, 0.);
+        wait(&mut r, at);
+        press(&mut r, dash);
+        wait(&mut r, at + 50);
+        assert_eq!(shown(&r).unwrap() / 10000, dash / 10000, "{class}");
+        assert!(tells(&mut r, 300.), "{class}");
+        wait(&mut r, at + 100);
+        refuse(&mut r, dash);
+        wait(&mut r, at + 130);
+        assert_eq!(shown(&r), None, "{class}");
+        assert!(!tells(&mut r, 300.), "{class}");
+        g.close(&mut r.dispatch).unwrap();
+    }
+    // The same for a skill that the server doesn't answer at all.
+    let (mut r, g) = rig(10, "brawler", "female/elin/Brawler", 100.);
+    press(&mut r, 100900);
+    wait(&mut r, 110);
+    let playing = shown(&r).unwrap();
+    stage(&mut r, 900, playing, 1.4, 0.);
+    wait(&mut r, 900);
+    press(&mut r, 220100);
+    wait(&mut r, 930);
+    assert!(tells(&mut r, 180.));
+    wait(&mut r, 1250);
+    assert_eq!(shown(&r).unwrap() / 10000, 22);
+    assert!(!tells(&mut r, 180.));
+    g.close(&mut r.dispatch).unwrap();
+}

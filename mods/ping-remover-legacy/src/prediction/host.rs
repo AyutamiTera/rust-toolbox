@@ -269,6 +269,14 @@ impl Host {
             ctx.allow_future_retry(skill),
         )
     }
+    /// How long after a skill was sent the server may still answer it or one of its repeats.
+    pub fn answer_time(&self, skill: u32) -> f64 {
+        /// How much later than its ping an answer may come.
+        const LATE: f64 = 40.;
+        let (repeats, every, _) = self.retry_params(skill);
+        let (ping, jitter) = self.kernel.ping.values();
+        f64::from(repeats) * every as f64 + ping + 2. * jitter + LATE
+    }
     pub fn timer<F>(&self, value: f64, callback: F) -> Result<u64>
     where
         F: Fn(&Host, &mut Dispatch) -> Result<()> + Send + Sync + 'static,

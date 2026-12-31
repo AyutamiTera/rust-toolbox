@@ -451,6 +451,10 @@ impl QuickAttack {
         *self.timer.lock().unwrap() = Some(timer);
         Ok(())
     }
+    /// Whether the cast shown as `local` is still being sent again.
+    pub fn repeats(&self, local: u32) -> bool {
+        self.actor.lock().unwrap().repeats(local)
+    }
     pub fn reset(&self, host: &Host, session: bool) {
         host.cancel(self.timer.lock().unwrap().take());
         let mut actor = self.actor.lock().unwrap();
@@ -764,6 +768,10 @@ impl Retry {
             host.cancel(self.timer.lock().unwrap().take());
             self.generation.fetch_add(1, Ordering::AcqRel);
         }
+    }
+    /// Whether the cast shown as `local` is still being sent again.
+    pub fn repeats(&self, local: u32) -> bool {
+        self.actor.lock().unwrap().repeats(local)
     }
     pub fn reset(&self, host: &Host, session: bool) {
         self.generation.fetch_add(1, Ordering::AcqRel);

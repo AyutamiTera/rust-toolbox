@@ -15,6 +15,7 @@ pub struct Prediction {
 
 struct Missed {
     request: u32,
+    skill: u32,
     owner: u32,
     previous_server: u32,
     expires: u64,
@@ -52,6 +53,16 @@ struct Cast {
     refused: bool,
     /// Where the player stood when it started.
     start: Option<toolbox_core::Vec3>,
+    /// It lasts as long as its key is held, so it may be over by the time a late answer comes.
+    held: bool,
+}
+
+impl Cast {
+    /// Whether the server means this cast by `skill`. A buff can turn the skill that was pressed
+    /// into another one, and the server refuses it by the first name but starts it by the second.
+    fn is_about(&self, skill: u32) -> bool {
+        [self.request, self.skill].iter().any(|own| own / 10000 == skill / 10000)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -102,12 +113,14 @@ impl Prediction {
             rejected: false,
             refused: false,
             start: None,
+            held: false,
         });
     }
 
-    pub fn starts_at(&mut self, local: u32, start: Option<toolbox_core::Vec3>) {
+    pub fn starts_at(&mut self, local: u32, start: Option<toolbox_core::Vec3>, held: bool) {
         if let Some(cast) = self.casts.iter_mut().rfind(|c| c.local == local) {
             cast.start = start;
+            cast.held = held;
         }
     }
 
@@ -115,8 +128,9 @@ impl Prediction {
         self.casts.iter().find(|c| c.local == local)?.start
     }
 
-    /// The unanswered casts that a refusal may be about, each only once: local ID and when sent.
-    pub fn refuse(&mut self, now: u64, skill: u32) -> Vec<(u32, u64)> {
+    /// The unanswered casts that a refusal may be about, each only once: local ID, the skill that
+    /// plays and when it was sent.
+    pub fn refuse(&mut self, now: u64, skill: u32) -> Vec<(u32, u32, u64)> {
         self.prune(now);
         self.casts
             .iter_mut()
@@ -124,11 +138,11 @@ impl Prediction {
                 c.server.is_none()
                     && !c.invalid
                     && !c.refused
-                    && c.request / 10000 == skill / 10000
+                    && c.is_about(skill)
             })
             .map(|c| {
                 c.refused = true;
-                (c.local, c.sent)
+                (c.local, c.skill, c.sent)
             })
             .collect()
     }
@@ -171,13 +185,13 @@ impl Prediction {
             !c.rejected
                 && c.server.is_none()
                 && c.previous_server != server
-                && c.request / 10000 == skill / 10000
+                && c.is_about(skill)
         };
         let open: Vec<usize> = (0..self.casts.len()).filter(|&i| waits(&self.casts[i])).collect();
         let exact = open.iter().copied().find(|&i| self.casts[i].skill == skill);
         let Some(index) = exact.or_else(|| open.first().copied().filter(|_| open.len() == 1)) else {
             return if open.is_empty() {
-                self.stage(now, skill, server, current, in_action, server_speed)
+                self.late(now, skill, server, current, server_speed)
             } else {
                 Stage::Unknown
             };
@@ -199,11 +213,74 @@ impl Prediction {
         Stage::Predicted
     }
 
+    /// The server started something that nothing waits for: a cast that was given up too soon, or
+    /// one that was never shown.
+    fn late(
+        &mut self,
+        now: u64,
+        skill: u32,
+        server: u32,
+        current: u32,
+        server_speed: Option<f64>,
+    ) -> Stage {
+        if let Some(cast) = self.casts.back_mut().filter(|c| {
+            c.rejected
+                && !c.held
+                && c.local == current
+                && c.server.is_none()
+                && c.previous_server != server
+                && c.is_about(skill)
+        }) {
+            cast.server = Some(server);
+            return Stage::Correct;
+        }
+        self.unshown(now, skill, server, current, server_speed)
+    }
+
+    /// The server started a cast that failed here, and so was never shown.
+    fn unshown(
+        &mut self,
+        now: u64,
+        skill: u32,
+        server: u32,
+        current: u32,
+        server_speed: Option<f64>,
+    ) -> Stage {
+        if !self.missed.as_ref().is_some_and(|m| {
+            now <= m.expires
+                && m.owner == current
+                && server != m.previous_server
+                && [m.request, m.skill].iter().any(|own| own / 10000 == skill / 10000)
+        }) {
+            return Stage::Unknown;
+        }
+        let missed = self.missed.take().unwrap();
+        self.record(
+            now,
+            missed.request,
+            skill,
+            current,
+            server_speed,
+            None,
+            missed.previous_server,
+        );
+        self.casts.back_mut().unwrap().server = Some(server);
+        Stage::Correct
+    }
+
     // Some locally failed inputs are still forwarded by the generic emulator.
     // The response window only bounds matching, it never postpones a cast.
-    pub fn missed(&mut self, request: u32, owner: u32, previous_server: u32, expires: u64) {
+    pub fn missed(
+        &mut self,
+        request: u32,
+        skill: u32,
+        owner: u32,
+        previous_server: u32,
+        expires: u64,
+    ) {
         self.missed = Some(Missed {
             request,
+            skill,
             owner,
             previous_server,
             expires,
@@ -289,26 +366,7 @@ impl Prediction {
                 self.casts.back_mut().unwrap().server = Some(server);
                 return Stage::Correct;
             }
-            if self.missed.as_ref().is_some_and(|m| {
-                now <= m.expires
-                    && m.owner == current
-                    && server != m.previous_server
-                    && m.request / 10000 == skill / 10000
-            }) {
-                let missed = self.missed.take().unwrap();
-                self.record(
-                    now,
-                    missed.request,
-                    skill,
-                    current,
-                    server_speed,
-                    None,
-                    missed.previous_server,
-                );
-                self.casts.back_mut().unwrap().server = Some(server);
-                return Stage::Correct;
-            }
-            return Stage::Unknown;
+            return self.unshown(now, skill, server, current, server_speed);
         };
         if candidates.next().is_some() {
             return Stage::Unknown;

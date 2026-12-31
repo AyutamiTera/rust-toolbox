@@ -3,9 +3,6 @@
 //! and all of its repeats.
 use super::*;
 
-/// How much later than its ping an answer may come before a refused cast counts as refused.
-const LATE: f64 = 40.;
-
 /// Whether the server's answers are matched to the casts of this skill.
 pub(super) fn follows(host: &Host, job: u32, skill: u32) -> bool {
     let base = skill / 10000;
@@ -69,6 +66,7 @@ impl Emulator {
         previous_local: u32,
         parent: Option<u32>,
         previous_server: u32,
+        held: bool,
     ) {
         let shown = self.host.kernel.core.action_snap();
         if !shown.in_action
@@ -93,16 +91,13 @@ impl Emulator {
         );
         state
             .predictions
-            .starts_at(shown.last_stage_id, shown.last_stage_loc);
+            .starts_at(shown.last_stage_id, shown.last_stage_loc, held);
     }
 
     /// The server refused a skill. Repeats of it may still be on their way, so the animation only
     /// stops if none of them was accepted by the time all are answered.
     pub(super) fn refused(self: &Arc<Self>, skill: u32) -> Result<()> {
         let host = &self.host;
-        let (repeats, every, _) = host.retry_params(skill);
-        let (ping, jitter) = host.kernel.ping.values();
-        let wait = f64::from(repeats) * every as f64 + ping + 2. * jitter + LATE;
         let (due, gen) = {
             let mut state = self.state.lock().unwrap();
             (
@@ -110,18 +105,42 @@ impl Emulator {
                 state.generation,
             )
         };
-        for (local, sent) in due {
-            let left = (sent as f64 + wait - host.now() as f64).max(1.);
-            let actor = self.clone();
-            host.timer(left, move |_, dispatch| {
-                if actor.closed.load(Ordering::Acquire)
-                    || actor.state.lock().unwrap().generation != gen
-                {
-                    return Ok(());
-                }
-                actor.take_back(dispatch, local)
-            })?;
+        for (local, skill, sent) in due {
+            let left = (sent as f64 + host.answer_time(skill) - host.now() as f64).max(1.);
+            self.settle(skill, local, left, self.still_repeats(local)?, gen)?;
         }
+        Ok(())
+    }
+
+    /// Whether one of the ninja modules, which repeat until the server says yes, still does so.
+    fn still_repeats(&self, local: u32) -> Result<bool> {
+        let helpers = self.helpers()?;
+        Ok(helpers.qa.repeats(local) || helpers.retry.repeats(local))
+    }
+
+    /// Takes a refused cast back after `left`. If it was still `repeated` until just now, the
+    /// answer to the last repeat is waited for first.
+    fn settle(
+        self: &Arc<Self>,
+        skill: u32,
+        local: u32,
+        left: f64,
+        repeated: bool,
+        gen: u64,
+    ) -> Result<()> {
+        let actor = self.clone();
+        self.host.timer(left, move |host, dispatch| {
+            if actor.closed.load(Ordering::Acquire)
+                || actor.state.lock().unwrap().generation != gen
+            {
+                return Ok(());
+            }
+            let repeats = actor.still_repeats(local)?;
+            if repeats || repeated {
+                return actor.settle(skill, local, host.answer_time(skill), repeats, gen);
+            }
+            actor.take_back(dispatch, local)
+        })?;
         Ok(())
     }
 
