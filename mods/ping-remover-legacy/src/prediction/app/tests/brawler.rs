@@ -231,6 +231,27 @@ fn flying_kick_keeps_predicted_cooldown_after_decrease_and_never_double_casts_un
 }
 
 #[test]
+fn chained_piledriver_xi_ignores_attack_speed_but_the_rank_before_does_not() {
+    for (pressed, chained, fixed) in [(81001, 81030, false), (81101, 81130, true)] {
+        let Some((mut r, _g)) = brawler_rig() else { return };
+        cast(&mut r, 10100);
+        tick(&mut r, 700);
+        r.dispatch.emitted_packets.clear();
+        cast(&mut r, pressed);
+        tick(&mut r, 3500);
+        let seen = take(&mut r);
+        let stage = seen
+            .iter()
+            .find(|(name, event)| name == "S_ACTION_STAGE" && id(&event["skill"]) == chained)
+            .unwrap_or_else(|| panic!("{chained} did not start: {seen:?}"));
+        // 177 attack speed, which only the rank before uses.
+        let speed = stage.1["speed"].as_f64().unwrap();
+        assert!((speed - if fixed { 1. } else { 1.77 }).abs() < 0.01, "{chained} plays at {speed}");
+        assert_eq!(speed, stage.1["projectileSpeed"].as_f64().unwrap());
+    }
+}
+
+#[test]
 fn growing_fury_missing_abnormality_690135_does_not_error_or_send_stray_end() {
     let Some((mut r, g)) = brawler_rig() else { return };
 

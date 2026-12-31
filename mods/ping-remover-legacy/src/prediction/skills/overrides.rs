@@ -207,6 +207,11 @@ pub fn apply(tables: &Tables, job: u32, menma: bool) -> Result<()> {
             // The level 15 charge talent, as fast as the server charged in the recorded fights.
             set_talent(tables, 3, "840330-15", "chargeSpeed", 0.3)?;
         }
+        // Chained Piledriver XI ignores attack speed, unlike the ranks before it.
+        10 if tables.info(81130).is_some() => tables.edit(81130, |skill| {
+            skill["fixedSpeed"] = json!(true);
+            Ok(())
+        })?,
         11 => {
             for id in tables.ids() {
                 match id / 10000 {
