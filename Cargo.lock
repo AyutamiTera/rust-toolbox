@@ -6092,7 +6092,7 @@ dependencies = [
 
 [[package]]
 name = "toolbox-mod-ngsp-100"
-version = "1.2.7"
+version = "1.2.8"
 dependencies = [
  "anyhow",
  "chrono",

@@ -275,6 +275,7 @@ impl Rules {
             (PRIEST, 26 | 38, 0) => {
                 merged.remove("forceClip");
                 merged.insert("localDest".into(), json!(true));
+                merged.insert("lateAnswer".into(), json!(true));
             }
             // The chained version gets the talent of the skill, too.
             (MYSTIC, 23, 30) => {

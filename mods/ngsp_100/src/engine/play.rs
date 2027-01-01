@@ -13,6 +13,9 @@ const DELAYED_RETRIES: (u32, u64) = (8, 45);
 const DASH_DELAY: u64 = RETRIES.0 as u64 * RETRIES.1 - 10;
 /// How far away from there the server may send the character before that counts instead.
 const DASH_TOLERANCE: f64 = 85.0;
+/// How long the answer to a skill with `lateAnswer` may take. It is played to its end meanwhile, as
+/// stopping it in a lag spike, and then showing the server's, pulls the character back to the start.
+const LATE_ANSWER: u64 = 2000;
 /// Ends that the server decides on, not just the time.
 const SERVER_ENDS: [i64; 20] = [2, 9, 13, 16, 19, 23, 25, 26, 29, 30, 31, 32, 37, 43, 44, 52, 54, 55, 56, 57];
 /// With it a Berserker's charge is let go at once.
@@ -69,6 +72,16 @@ struct Dash {
     until: u64,
 }
 
+/// A skill with `lateAnswer` that the server didn't answer yet, also once it is over here.
+struct Waiting {
+    skill: u32,
+    /// Its number here.
+    id: u32,
+    sent: u32,
+    rejected: u32,
+    until: u64,
+}
+
 #[derive(Clone)]
 pub(super) enum PlannedNext {
     NextPart(Cast),
@@ -100,6 +113,7 @@ pub(super) struct Play {
     /// The skills played here that weren't answered yet, oldest first: the skill, its number here,
     /// and until when. With quick presses the answer to one comes after the next was played.
     open: Vec<(u32, u32, u64)>,
+    waiting: Vec<Waiting>,
     /// The server's actions that are played here.
     hidden: HashSet<u32>,
     arrow: Option<(u32, u64)>,
@@ -809,6 +823,10 @@ impl Ngsp {
         if session.play.locks.contains_key(&base(pressed.id)) {
             return self.refuse(pressed, "just used", out);
         }
+        // Whether it is on cooldown now isn't known yet.
+        if session.play.waiting.iter().any(|waiting| base(waiting.skill) == base(pressed.id) && (self.clock)() <= waiting.until) {
+            return self.refuse(pressed, "the server didn't answer the last one yet", out);
+        }
         if name == "C_PRESS_SKILL" && job == BERSERKER {
             if base(pressed.id) == 15 && session.play.chained_pending && !session.play.chained_active {
                 return P::Silenced;
@@ -1067,7 +1085,19 @@ impl Ngsp {
             () if truthy(&rule["delayedRetry"]) => DELAYED_RETRIES,
             () => (rule["maxRetryCount"].as_u64().map_or(RETRIES.0, |most| RETRIES.0.min(most as u32)), RETRIES.1),
         };
-        self.asked(session, target.id, wait + u64::from(retries) * pause, retries);
+        let late = truthy(&rule["lateAnswer"]);
+        let wait = wait + u64::from(retries) * pause;
+        self.asked(session, target.id, if late { wait.max(LATE_ANSWER) } else { wait }, retries);
+        if late {
+            session.play.waiting.retain(|waiting| base(waiting.skill) != base(target.id));
+            session.play.waiting.push(Waiting {
+                skill: target.id,
+                id: session.next_id | FIRST_LOCAL_ID,
+                sent: 1,
+                rejected: 0,
+                until: (self.clock)() + wait.max(LATE_ANSWER),
+            });
+        }
         self.begin(session, out, cast, job);
         if let Some((to, towards)) = dash {
             self.dash(session, target.id, at, to, towards);
@@ -1097,6 +1127,9 @@ impl Ngsp {
                 return;
             }
             play.sent += 1;
+            if let Some(waiting) = play.waiting.iter_mut().find(|waiting| waiting.id == id | FIRST_LOCAL_ID) {
+                waiting.sent += 1;
+            }
             out.push(press.clone());
             if left > 1 {
                 actor.again(session, id, press.clone(), left - 1, pause);
@@ -1425,7 +1458,7 @@ impl Ngsp {
             return;
         }
         let lasts = (number(&of_part(&rule["length"])).unwrap_or(0.0) / speed).ceil();
-        if !answered && lasts > wait {
+        if !answered && lasts > wait && !truthy(&rule["lateAnswer"]) {
             self.expect_answer(session, wait);
         }
         if !cast.moving {
@@ -1575,6 +1608,9 @@ impl Ngsp {
         let expected = session.play.casts.get(&base(skill.id)).is_some_and(|until| (self.clock)() <= *until);
         let played = self.playing(session) && self.rule(session, skill).is_some();
         let play = &mut session.play;
+        if stage == 0 {
+            play.waiting.retain(|waiting| base(waiting.skill) != base(skill.id));
+        }
         if played && (play.hidden.contains(&id) || (stage == 0 && expected)) {
             play.hidden.insert(id);
             // Its own press, or the last one of the same skill when the server chose another version.
@@ -1709,11 +1745,24 @@ impl Ngsp {
         if dash && play.current.is_some_and(|now| now.local && now.skill.id != skill.id) {
             return P::Silenced;
         }
+        if let Some(waiting) = play.waiting.iter_mut().find(|waiting| base(waiting.skill) == base(skill.id)) {
+            waiting.rejected += 1;
+            let (id, none_left) = (waiting.id, waiting.rejected >= waiting.sent);
+            // It is over here already, so nothing is left to stop. It can be used again.
+            if none_left && !play.current.is_some_and(|now| now.local && now.id == id) {
+                self.note(|| format!("REJECTED late skill:{}", skill.id));
+                play.waiting.retain(|waiting| waiting.id != id);
+                play.casts.remove(&base(skill.id));
+                play.open.retain(|open| open.1 != id);
+                return P::Silenced;
+            }
+        }
         if !play.confirmed && play.current.is_some_and(|now| now.local && base(now.skill.id) == base(skill.id)) {
             play.rejected += 1;
             if play.rejected >= play.sent.max(1) && play.sent >= play.max_sent.max(1) {
                 self.note(|| format!("REJECTED skill:{}", skill.id));
                 play.casts.remove(&base(skill.id));
+                play.waiting.retain(|waiting| base(waiting.skill) != base(skill.id));
                 let is_fk_reject = play.brawler.active.is_some_and(|fk| {
                     play.current
                         .is_some_and(|now| now.local && now.id == fk.local_id)
@@ -1769,6 +1818,11 @@ impl Ngsp {
     pub(super) fn hit(self: &Arc<Self>, session: &mut Session, out: &mut Out, reaction: &Packet) {
         let Some(skill) = skill(reaction) else { return };
         self.clear_brawler_queue(&mut session.play);
+        // The server was hit first. If it still gets to the skill after that, it is shown.
+        for waiting in std::mem::take(&mut session.play.waiting) {
+            session.play.casts.remove(&base(waiting.skill));
+            session.play.open.retain(|open| open.1 != waiting.id);
+        }
         if let Some(now) = session.play.current.filter(|now| now.local) {
             // Somewhere on the way, not where the dash started.
             if self.is_dash(session, now.skill) {

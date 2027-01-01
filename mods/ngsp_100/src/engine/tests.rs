@@ -3902,3 +3902,164 @@ fn a_warriors_roll_stops_where_the_game_says_and_needs_stamina() {
     assert!(sandbox.press(20100));
     assert!(sandbox.shown().is_empty());
 }
+
+/// Backstep and Fiery Escape in a lag spike: the server's messages come late, and are not shown a second time.
+mod late_evades {
+    use super::*;
+
+    /// The skill, how long it takes at 155 / 105 of the speed, and where it ends.
+    type Evade = (u32, u64, f64);
+    const EVADES: [Evade; 2] = [(380100, 446, 300.0), (261000, 753, 249.5)];
+
+    fn sandbox((id, lasts, _): Evade) -> Option<Sandbox> {
+        let mut sandbox = priest_sandbox_with_ping(11007, 110, 45, 50.0, 5.0)?;
+        open_chat(&mut sandbox);
+        assert!(sandbox.actor.timeout() < lasts, "The usual wait is over before the skill is");
+        assert!(sandbox.press(id));
+        assert_eq!(sandbox.shown(), [format!("play {id} part 0")]);
+        Some(sandbox)
+    }
+    fn stage(sandbox: &mut Sandbox, id: u32) -> bool {
+        sandbox.packet(STAGE.0, STAGE.1, json!({
+            "skill":id, "gameId":111, "templateId":11007, "id":80, "stage":0, "loc":{"x":500,"y":600,"z":700},
+            "dest":{"x":300,"y":600,"z":700}, "w":0, "speed":1.476, "projectileSpeed":1.476, "effectScale":1.0, "animSeq":[]
+        }), false).1.is_some()
+    }
+    fn refuse(sandbox: &mut Sandbox, id: u32) -> bool {
+        sandbox.packet("S_CANNOT_START_SKILL", 4, json!({"skill":{"type":1,"id":id}}), false).1.is_some()
+    }
+    fn is_at(sandbox: &mut Sandbox, id: u32, x: f64) {
+        sandbox.packet("C_NOTIFY_LOCATION_IN_ACTION", 4, json!({"skill":{"type":1,"id":id},"stage":0,"loc":{"x":x,"y":600,"z":700},"w":0}), false);
+    }
+    /// Plays it to the end without an answer, and checks where that is.
+    fn to_the_end(sandbox: &mut Sandbox, (id, lasts, _): Evade, reports: bool, x: f64) {
+        assert_eq!(sandbox.wait(60), [format!("C_START_SKILL {id}"), format!("C_START_SKILL {id}")]);
+        for step in 1..=11 {
+            if reports { is_at(sandbox, id, 500.0 + (x - 500.0) * f64::from(step) / 11.0); }
+            assert!(sandbox.wait(30).is_empty());
+        }
+        assert!(sandbox.wait(lasts - 391).is_empty(), "It isn't stopped before its end");
+        sandbox.wait_for_end(x - 500.0);
+    }
+
+    #[test]
+    fn it_ends_where_it_got_to_and_the_late_answer_is_not_shown() {
+        for evade @ (id, _, end) in EVADES {
+            for (reports, x) in [(false, end), (true, end), (true, 420.0)] {
+                for late in [0, 200, 1200] {
+                    let Some(mut sandbox) = sandbox(evade) else { return; };
+                    to_the_end(&mut sandbox, evade, reports, x);
+                    assert!(sandbox.wait(late).is_empty());
+                    assert!(!stage(&mut sandbox, id), "{reports} {late}");
+                    assert!(!refuse(&mut sandbox, id) && !refuse(&mut sandbox, id), "The presses after the first");
+                    assert!(!sandbox.server_end(80, id, 0));
+                    assert!(sandbox.shown().is_empty(), "{reports} {late}");
+                    // Answered: now only the cooldown counts.
+                    sandbox.packet("S_START_COOLTIME_SKILL", 3, json!({"skill":id,"cooldown":3390}), false);
+                    assert!(!sandbox.press(id));
+                    sandbox.shown();
+                    sandbox.wait(3390);
+                    assert!(sandbox.press(id));
+                    assert_eq!(sandbox.shown(), [format!("play {id} part 0")]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_before_its_end_counts_as_always() {
+        for evade @ (id, lasts, _) in EVADES {
+            let Some(mut sandbox) = sandbox(evade) else { return; };
+            sandbox.wait(400);
+            assert!(!stage(&mut sandbox, id));
+            assert_eq!(sandbox.wait(lasts - 400), [format!("end {id} type 0")]);
+            assert!(!sandbox.server_end(80, id, 0));
+        }
+    }
+
+    #[test]
+    fn it_waits_for_the_answer_before_it_can_be_used_again() {
+        for evade @ (id, _, end) in EVADES {
+            let Some(mut sandbox) = sandbox(evade) else { return; };
+            to_the_end(&mut sandbox, evade, false, end);
+            assert!(!sandbox.press(id));
+            assert_eq!(sandbox.shown(), [format!("S_CANNOT_START_SKILL {id}")]);
+            // Every press was refused, so it isn't on cooldown.
+            for _ in 0..3 { assert!(!refuse(&mut sandbox, id)); }
+            assert!(sandbox.shown().is_empty(), "The character stays where it is");
+            assert!(sandbox.press(id));
+            assert_eq!(sandbox.shown(), [format!("play {id} part 0")]);
+            // No answer at all.
+            sandbox.wait(1900);
+            assert!(!sandbox.press(id));
+            sandbox.wait(101);
+            assert!(sandbox.press(id));
+        }
+    }
+
+    #[test]
+    fn a_refusal_before_its_end_still_stops_it() {
+        for evade @ (id, ..) in EVADES {
+            let Some(mut sandbox) = sandbox(evade) else { return; };
+            sandbox.wait(400);
+            for _ in 0..3 { assert!(!refuse(&mut sandbox, id)); }
+            assert_eq!(sandbox.shown(), [format!("end {id} type 99")]);
+            assert!(sandbox.press(id));
+        }
+    }
+
+    #[test]
+    fn the_next_skill_is_not_disturbed_by_the_late_answer() {
+        for evade @ (id, ..) in EVADES {
+            for refused in [false, true] {
+                let Some(mut sandbox) = sandbox(evade) else { return; };
+                sandbox.wait(300);
+                assert!(sandbox.press(100100));
+                assert_eq!(sandbox.shown(), [format!("end {id} type 6"), "play 100100 part 0".into()]);
+                sandbox.wait(100);
+                if refused { for _ in 0..3 { assert!(!refuse(&mut sandbox, id)); } } else { assert!(!stage(&mut sandbox, id)); }
+                assert!(!sandbox.packet(STAGE.0, STAGE.1, json!({
+                    "skill":100100, "gameId":111, "templateId":11007, "id":81, "stage":0, "loc":{"x":500,"y":600,"z":700},
+                    "dest":{"x":500,"y":600,"z":700}, "w":0, "speed":1.476, "projectileSpeed":1.476, "effectScale":1.0, "animSeq":[]
+                }), false).1.is_some());
+                assert!(sandbox.shown().is_empty());
+                assert_eq!(sandbox.wait(1000), ["end 100100 type 0"]);
+            }
+        }
+    }
+
+    #[test]
+    fn one_that_the_server_plays_after_a_hit_is_shown() {
+        for evade @ (id, ..) in EVADES {
+            let Some(mut sandbox) = sandbox(evade) else { return; };
+            sandbox.wait(200);
+            sandbox.packet("S_EACH_SKILL_RESULT", 14, json!({"target":111,"reaction":{"enable":true,"id":77,"skill":{"type":2,"id":1100701},"loc":{"x":450,"y":600,"z":700},"w":0}}), false);
+            assert_eq!(sandbox.shown(), [format!("end {id} type 9")]);
+            assert!(stage(&mut sandbox, id));
+        }
+    }
+
+    /// Each has its own answer, in the order they were pressed.
+    #[test]
+    fn one_after_the_other_both_wait_for_their_answers() {
+        for refused in [false, true] {
+            let Some(mut sandbox) = sandbox(EVADES[0]) else { return; };
+            to_the_end(&mut sandbox, EVADES[0], false, 300.0);
+            assert!(sandbox.press(261000));
+            assert_eq!(sandbox.shown(), ["play 261000 part 0"]);
+            sandbox.wait(1000);
+            assert!(!sandbox.press(380100) && !sandbox.press(261000));
+            sandbox.shown();
+            if refused {
+                for _ in 0..3 { assert!(!refuse(&mut sandbox, 380100)); }
+            } else {
+                assert!(!stage(&mut sandbox, 380100));
+            }
+            assert!(!sandbox.press(261000), "Only the first was answered");
+            sandbox.shown();
+            assert!(!stage(&mut sandbox, 261000));
+            assert!(sandbox.shown().is_empty());
+            assert!(sandbox.press(380100));
+        }
+    }
+}
