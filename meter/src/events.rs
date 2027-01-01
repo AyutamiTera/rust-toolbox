@@ -64,23 +64,39 @@ pub struct Identity {
     /// The effect or skill, for rules that watch several.
     pub id: u32,
 }
-/// The texts of an alert with `{time_left}` still in them, and when that time is over.
+/// The texts of an alert with the time blanks still in them, and when that time is over.
 #[derive(Clone, Debug)]
 pub struct Countdown {
     pub title: String,
     pub body: String,
     pub ends: Instant,
 }
-const TIME_LEFT: &str = "{time_left}";
-/// The time left in ticks, the way alerts show it.
-fn time_text(ticks: Option<i64>) -> String {
-    match ticks {
-        Some(ticks) if ticks > 0 && ticks < i64::MAX => {
-            let total = ticks / 10_000_000;
-            format!("{:02}:{:02}:{:02}", total / 3600, (total / 60) % 60, total % 60)
-        }
-        _ => "0".to_owned(),
+impl Countdown {
+    /// The text on the screen. The body only stands in for a missing title.
+    fn line(&self) -> &str {
+        let text = if self.title.is_empty() { &self.body } else { &self.title };
+        text.lines().next().unwrap_or_default()
     }
+}
+/// Shown as 00:00:10.
+const TIME_LEFT: &str = "{time_left}";
+/// Shown as 10.
+const SECONDS_LEFT: &str = "{seconds_left}";
+fn has_time(text: &str) -> bool {
+    text.contains(TIME_LEFT) || text.contains(SECONDS_LEFT)
+}
+/// The seconds left. A started one counts, so that the last one shown is 1 and not 0.
+fn seconds_left(ticks: Option<i64>) -> i64 {
+    match ticks {
+        Some(ticks) if ticks > 0 && ticks < i64::MAX => (ticks - 1) / 10_000_000 + 1,
+        _ => 0,
+    }
+}
+fn time_text(seconds: i64) -> String {
+    if seconds == 0 {
+        return "0".to_owned();
+    }
+    format!("{:02}:{:02}:{:02}", seconds / 3600, (seconds / 60) % 60, seconds % 60)
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Notify {
@@ -108,18 +124,21 @@ impl Notify {
     pub fn count_down(&mut self, now: Instant) {
         if let Some(countdown) = &self.countdown {
             let left = countdown.ends.saturating_duration_since(now).as_nanos() / 100;
-            let time = time_text(Some(i64::try_from(left).unwrap_or(i64::MAX)));
-            self.title = countdown.title.replace(TIME_LEFT, &time);
-            self.body = countdown.body.replace(TIME_LEFT, &time);
+            let seconds = seconds_left(Some(i64::try_from(left).unwrap_or(i64::MAX)));
+            let fill = |text: &str| {
+                text.replace(TIME_LEFT, &time_text(seconds)).replace(SECONDS_LEFT, &seconds.to_string())
+            };
+            self.title = fill(&countdown.title);
+            self.body = fill(&countdown.body);
         }
     }
-    /// Whether the line on the screen has a running time in it. The body only stands in for a
-    /// missing title.
+    /// Whether the time on the screen is over.
+    pub fn has_run_out(&self, now: Instant) -> bool {
+        self.shows_countdown() && self.countdown.as_ref().is_some_and(|countdown| countdown.ends <= now)
+    }
+    /// Whether the line on the screen has a running time in it.
     pub fn shows_countdown(&self) -> bool {
-        self.countdown.as_ref().is_some_and(|countdown| {
-            let text = if countdown.title.is_empty() { &countdown.body } else { &countdown.title };
-            text.lines().next().is_some_and(|line| line.contains(TIME_LEFT))
-        })
+        self.countdown.as_ref().is_some_and(|countdown| has_time(countdown.line()))
     }
     /// Whether it shows up on the screen.
     pub fn is_shown(&self) -> bool {
@@ -566,7 +585,8 @@ impl Evaluator {
                     .filter(|entity| entity.max_hp > 0)
                     .map_or(0, |entity| entity.hp * 100 / entity.max_hp);
                 let next_hp = if hp <= 10 { 0 } else { hp - 10 };
-                let balloon_time_left = time_text(time_left);
+                let seconds = seconds_left(time_left);
+                let balloon_time_left = time_text(seconds);
                 let ends = time_left
                     .filter(|ticks| *ticks > 0 && *ticks < i64::MAX)
                     .and_then(|ticks| {
@@ -576,12 +596,6 @@ impl Evaluator {
                     let mut hasher = DefaultHasher::new();
                     format!("{rule:?}").hash(&mut hasher);
                     hasher.finish()
-                };
-                let speech_time_left = match time_left {
-                    Some(ticks) if ticks > 0 && ticks < i64::MAX => {
-                        (ticks / 10_000_000).to_string()
-                    }
-                    _ => "0".to_owned(),
                 };
                 let skill_info = catalog.skill_for_template(me.template, id);
                 let icon = if rule.trigger == Trigger::Cooldown {
@@ -594,6 +608,7 @@ impl Evaluator {
                 } else {
                     data.effect_icon.to_string()
                 };
+                let seconds = seconds.to_string();
                 for (number, action) in rule.actions.iter().enumerate() {
                     let mut action = action.clone();
                     // Two whispers are two alerts, even from the same player.
@@ -608,7 +623,7 @@ impl Evaluator {
                     if rule.trigger == Trigger::Afk && title.starts_with(WHISPER) {
                         action.whisper = body.to_owned();
                     }
-                    let replace = |mut text: String, time_text: &str| {
+                    let replace = |mut text: String, time_text: &str, seconds: &str| {
                         for (key, value) in [
                             ("abnormality_name", ab_name.clone()),
                             ("player_name", player.name.clone()),
@@ -616,6 +631,7 @@ impl Evaluator {
                             ("boss_hp", hp.to_string()),
                             ("next_hp", next_hp.to_string()),
                             ("time_left", time_text.to_owned()),
+                            ("seconds_left", seconds.to_owned()),
                             ("skill_id", id.to_string()),
                             (
                                 "skill_name",
@@ -632,16 +648,16 @@ impl Evaluator {
                         text
                     };
                     action.countdown = ends
-                        .filter(|_| action.title.contains(TIME_LEFT) || action.body.contains(TIME_LEFT))
+                        .filter(|_| has_time(&action.title) || has_time(&action.body))
                         .map(|ends| Countdown {
-                            title: replace(action.title.clone(), TIME_LEFT),
-                            body: replace(action.body.clone(), TIME_LEFT),
+                            title: replace(action.title.clone(), TIME_LEFT, SECONDS_LEFT),
+                            body: replace(action.body.clone(), TIME_LEFT, SECONDS_LEFT),
                             ends,
                         });
-                    action.title = replace(action.title, &balloon_time_left);
-                    action.body = replace(action.body, &balloon_time_left);
+                    action.title = replace(action.title, &balloon_time_left, &seconds);
+                    action.body = replace(action.body, &balloon_time_left, &seconds);
                     if let Some(Sound::Speech { text, .. }) = &mut action.sound {
-                        *text = replace(text.clone(), &speech_time_left);
+                        *text = replace(text.clone(), &seconds, &seconds);
                     }
                     result.push(action);
                 }

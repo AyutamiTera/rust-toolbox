@@ -456,12 +456,20 @@ fn an_alert_keeps_its_identity_while_its_time_runs() {
     let mut shown = first[0].clone();
     let ends = Instant::now() + Duration::from_secs(4000);
     shown.countdown.as_mut().unwrap().ends = ends;
-    for (left, text) in [(3_725_999, "01:02:05"), (2000, "00:00:02"), (1999, "00:00:01"), (300, "00:00:00"), (0, "0")] {
+    for (left, text) in [(3_725_999, "01:02:06"), (2000, "00:00:02"), (1999, "00:00:02"), (1000, "00:00:01"), (300, "00:00:01"), (0, "0")] {
         shown.count_down(ends - Duration::from_millis(left));
         assert_eq!(shown.title, format!("Buff {text}"));
     }
-    shown.count_down(ends + Duration::from_secs(9));
-    assert_eq!(shown.title, "Buff 0");
+    assert!(!shown.has_run_out(ends - Duration::from_millis(1)) && shown.has_run_out(ends));
+    shown.countdown.as_mut().unwrap().title = "Buff {seconds_left}".into();
+    for (left, text) in [(3_725_999, "3726"), (2001, "3"), (300, "1")] {
+        shown.count_down(ends - Duration::from_millis(left));
+        assert_eq!(shown.title, format!("Buff {text}"));
+    }
+    // A time that is not on the screen does not take the alert away.
+    shown.countdown.as_mut().unwrap().body = "{time_left}".into();
+    shown.countdown.as_mut().unwrap().title = "Buff".into();
+    assert!(!shown.has_run_out(ends));
     // None of it gets into the alert file.
     let saved = serde_json::to_value(&first[0]).unwrap();
     assert!(saved.get("identity").is_none() && saved.get("countdown").is_none());

@@ -6,6 +6,8 @@ Shows the damage of everyone in your party, with details for each fight. It is a
 
 Press **Open Shinra Meter** in My Mods. Open the meter's own settings from its window to change how it looks, your alerts, and where fights are uploaded.
 
+With **Click-through** on, your mouse goes through the meter to the game. Only the cog still works, so you can turn it off again.
+
 ## Commands
 
 | Type this | What it does |

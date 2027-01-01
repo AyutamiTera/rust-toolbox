@@ -7,13 +7,48 @@ use anyhow::{ensure, Result};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicBool, Ordering as Memory},
 };
 
 const MAX_CHOICES: usize = 250_000;
 const MAX_UB_CELLS: usize = 4_000_000;
 const LOG_SLACK: f64 = 1e-4;
-// Lie Like a Rug's target-specific crit bonuses are excluded from the optimizer.
-const LIE_LIKE_A_RUG_CRIT_PASSIVES: [Id; 2] = [35003301, 35003302];
+/// Length of the fight that temporary bonuses are averaged over.
+const FIGHT_SECONDS: usize = 210;
+
+/// Expected share of a fight that a temporary bonus is up, with one hit a second that can
+/// start it and the bonus ready at the first hit. Times are in milliseconds. Without a known
+/// cooldown it starts only once.
+pub(super) fn proc_uptime(
+    probability: f64,
+    crit_rate: f64,
+    duration: f64,
+    cooldown: Option<f64>,
+) -> f64 {
+    let chance = (probability * crit_rate).clamp(0., 1.);
+    let active = duration / 1000.;
+    if !(chance > 0. && active > 0.) {
+        return 0.;
+    }
+    let fight = FIGHT_SECONDS as f64;
+    // Seconds from one start to the next hit that can start it again.
+    let wait = cooldown.map_or(fight, |ms| ms / 1000.).max(active).ceil() as usize;
+    let mut ready = [0.; FIGHT_SECONDS];
+    ready[0] = 1.;
+    let mut up = 0.;
+    for second in 0..FIGHT_SECONDS {
+        let chances = ready[second];
+        let starts = chances * chance;
+        up += starts * active.min(fight - second as f64);
+        if let Some(next) = ready.get_mut(second + 1) {
+            *next += chances - starts;
+        }
+        if let Some(next) = ready.get_mut(second.saturating_add(wait)) {
+            *next += starts;
+        }
+    }
+    up / fight
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Effects {
@@ -34,7 +69,6 @@ impl Effects {
         let mut result = Self::default();
         for passive in ids
             .iter()
-            .filter(|id| !LIE_LIKE_A_RUG_CRIT_PASSIVES.contains(id))
             .filter_map(|id| catalog.passives.get(id))
         {
             if passive.kind != 0
@@ -184,27 +218,17 @@ pub(super) struct Input<'a> {
 }
 
 impl Input<'_> {
-    fn collection_placement(&self, id: Id, passives: &[Id]) -> CollectionPlacement {
+    fn collection_placement(&self, id: Id) -> CollectionPlacement {
         if self.mode.fixed_collection_effect == Some(id) {
             CollectionPlacement::Primary
         } else if self.mode.secondary_collection_effect == Some(id) {
             CollectionPlacement::Secondary
-        } else if self.species
-            && self.npc.species != 0
-            && passives.iter().any(|id| {
-                self.catalog.passives.get(id).is_some_and(|p| {
-                    p.species == self.npc.species
-                        && Effects::matches(self.npc, self.species, p.species, &p.size)
-                })
-            })
-        {
-            CollectionPlacement::SpeciesMatch
         } else {
             CollectionPlacement::Automatic
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Plan {
     pub cards: Option<Vec<Id>>,
     pub collections: Option<Vec<Id>>,
@@ -318,27 +342,25 @@ fn has_positive(effects: &Effects, stats: &[usize]) -> bool {
         .any(|&i| effects.additive[i] > 0. || effects.replacement[i].is_some_and(|p| p.0 > 0.))
 }
 
-fn proc_stat_sum(
-    catalog: &Catalog,
-    abn_id: Id,
-    stat: Stat,
-    support: bool,
-) -> f64 {
-    let types = if support && stat == Stat::MagicalDefense {
-        &[1004][..]
+/// What a temporary bonus adds on average. Healers want its full magic defense.
+fn proc_stat_sum(input: &Input, abn_id: Id, uptime: f64, stat: Stat) -> f64 {
+    let (types, share) = if input.mode.healer_support && stat == Stat::MagicalDefense {
+        (&[1004][..], 1.)
     } else {
-        stat.types()
+        (stat.types(), uptime)
     };
-    catalog.abnormalities[&abn_id]
+    let sum: f64 = input.catalog.abnormalities[&abn_id]
         .effects
         .iter()
         .filter(|(kind, _)| types.contains(kind))
         .map(|(_, amount)| amount)
-        .sum()
+        .sum();
+    sum * share
 }
 
-fn proc_groups_from_passives(input: &Input, passives: &[Id]) -> BTreeMap<Id, BTreeSet<Id>> {
-    let mut groups = BTreeMap::<Id, BTreeSet<Id>>::new();
+/// Temporary bonuses that share a slot, each with its uptime.
+fn proc_groups_from_passives(input: &Input, passives: &[Id]) -> BTreeMap<Id, Vec<(Id, f64)>> {
+    let mut groups = BTreeMap::<Id, Vec<(Id, f64)>>::new();
     for id in passives.iter().copied().collect::<BTreeSet<_>>() {
         let Some(p) = input.catalog.passives.get(&id) else {
             continue;
@@ -363,7 +385,10 @@ fn proc_groups_from_passives(input: &Input, passives: &[Id]) -> BTreeMap<Id, BTr
             groups
                 .entry(if buff.kind == 0 { abn_id } else { buff.kind })
                 .or_default()
-                .insert(abn_id);
+                .push((
+                    abn_id,
+                    proc_uptime(p.probability, input.mode.crit_rate, buff.duration, p.cooldown),
+                ));
         }
     }
     groups
@@ -387,7 +412,7 @@ fn collection(input: &Input, selection: &[(Id, &[Id])]) -> Choice {
         for stat in STATS[..12].iter().copied() {
             let lower = group
                 .iter()
-                .map(|&id| proc_stat_sum(input.catalog, id, stat, input.mode.healer_support))
+                .map(|&(id, uptime)| proc_stat_sum(input, id, uptime, stat))
                 .min_by(f64::total_cmp)
                 .unwrap_or(0.);
             values.additive[stat as usize] += lower;
@@ -410,9 +435,15 @@ struct Context<'a> {
     weights: Option<Values>,
     thresholds: [Option<f64>; STATS.len()],
     safe: bool,
+    stop: &'a AtomicBool,
 }
 
 impl<'a> Context<'a> {
+    fn check_stop(&self) -> Result<()> {
+        ensure!(!self.stop.load(Memory::Relaxed), "Selection replaced by a newer one");
+        Ok(())
+    }
+
     fn dominates(&self, a: &Choice, b: &Choice, stats: &[usize]) -> bool {
         if self.input.mode.healer_support {
             let mdef = Stat::MagicalDefense as usize;
@@ -712,7 +743,6 @@ impl DeckKnapsack {
 enum CollectionPlacement {
     Primary,
     Secondary,
-    SpeciesMatch,
     Automatic,
 }
 
@@ -886,14 +916,12 @@ fn prepare_collections(
             choice.effects.additive[i] < 0.
                 || choice.effects.replacement[i].is_some_and(|(lo, hi)| lo < 0. || hi < 0.)
         });
-        for abn_id in proc_groups_from_passives(input, &passives)
+        for (abn_id, uptime) in proc_groups_from_passives(input, &passives)
             .into_values()
             .flatten()
         {
             for &stat_idx in relevant.iter().filter(|&&s| s < 12) {
-                if proc_stat_sum(input.catalog, abn_id, STATS[stat_idx], input.mode.healer_support)
-                    < 0.
-                {
+                if proc_stat_sum(input, abn_id, uptime, STATS[stat_idx]) < 0. {
                     neg = true;
                 }
             }
@@ -936,7 +964,7 @@ fn prepare_collections(
     let mut group_touches_col_relevant = BTreeSet::<Id>::new();
 
     for (&id, passives) in &unlocked {
-        let placement = input.collection_placement(id, passives);
+        let placement = input.collection_placement(id);
         let base_effects = Effects::from_passives(
             input.catalog,
             passives,
@@ -952,14 +980,9 @@ fn prepare_collections(
         let mut groups = BTreeMap::<Id, Vec<f64>>::new();
         for (g, abn_ids) in group_abns {
             let mut mins = vec![f64::INFINITY; proc_stats.len()];
-            for abn_id in abn_ids {
+            for (abn_id, uptime) in abn_ids {
                 for (k, &stat_idx) in proc_stats.iter().enumerate() {
-                    let val = proc_stat_sum(
-                        input.catalog,
-                        abn_id,
-                        STATS[stat_idx],
-                        input.mode.healer_support,
-                    );
+                    let val = proc_stat_sum(input, abn_id, uptime, STATS[stat_idx]);
                     if val != 0. {
                         group_touches_col_relevant.insert(g);
                     }
@@ -1120,16 +1143,6 @@ fn run_collections(
         .take_while(|opt| opt.placement <= CollectionPlacement::Secondary)
         .count();
     let first_optional = pinned_count.min(limit);
-    let match_end = pinned_count
-        + options[pinned_count..]
-            .iter()
-            .take_while(|opt| opt.placement == CollectionPlacement::SpeciesMatch)
-            .count();
-    let match_count = match_end - pinned_count;
-    let auto_slots = 2usize
-        .saturating_sub(pinned_count)
-        .min(limit.saturating_sub(first_optional));
-    let required_matches = match_count.min(auto_slots);
 
     let n = options.len();
     let mut last_use = BTreeMap::<Id, usize>::new();
@@ -1166,17 +1179,11 @@ fn run_collections(
         initial = merge_col_state(&initial, opt, idx, &last_use, proc_stats);
     }
     let optional = || options.iter().enumerate().skip(first_optional);
-    // Seed pruning with a legal selection when Auto slot(s) prefer boss-type match(es).
-    let mut seed = initial.clone();
-    for idx in first_optional..first_optional + required_matches {
-        seed = merge_col_state(&seed, &options[idx], idx, &last_use, proc_stats);
-    }
-    let seed_options = || optional().skip(required_matches);
-    let mut incumbent = Incumbent::from_pair(ctx, &seed_decks[0], &seed.choice);
+    let mut incumbent = Incumbent::from_pair(ctx, &seed_decks[0], &initial.choice);
     // Seed incumbent from top-ranked legal collections & active collections.
-    let mut active_state = seed.clone();
-    let mut greedy_state = seed.clone();
-    for (idx, opt) in seed_options() {
+    let mut active_state = initial.clone();
+    let mut greedy_state = initial.clone();
+    for (idx, opt) in optional() {
         if opt.retained > 0 && active_state.choice.ids.len() < limit {
             active_state = merge_col_state(&active_state, opt, idx, &last_use, proc_stats);
         }
@@ -1185,7 +1192,7 @@ fn run_collections(
             greedy_state = merge_col_state(&greedy_state, opt, idx, &last_use, proc_stats);
         }
     }
-    for seed_col in [&seed.choice, &active_state.choice, &greedy_state.choice] {
+    for seed_col in [&initial.choice, &active_state.choice, &greedy_state.choice] {
         for deck in seed_decks {
             incumbent.update(ctx, deck, seed_col);
         }
@@ -1270,6 +1277,7 @@ fn run_collections(
     for (idx, opt) in optional() {
         let mut next = BTreeMap::new();
         for bucket in total.into_values() {
+            ctx.check_stop()?;
             for state in bucket {
                 let k_left = limit - state.choice.ids.len();
                 if col_state_pruned(&state.choice.effects, idx, k_left, &incumbent) {
@@ -1285,18 +1293,9 @@ fn run_collections(
                         col_insert(ctx, &mut next, cand);
                     }
                 }
-                // Fill Auto slot(s) with species-matching collection(s) when available.
-                let picked_matches = if idx < match_end {
-                    state.choice.ids.len().saturating_sub(first_optional)
-                } else {
-                    required_matches
-                };
-                let rem_matches = match_end.saturating_sub(idx + 1);
-                if picked_matches + rem_matches >= required_matches {
-                    let mut skipped = state;
-                    finalize_col_state(&mut skipped, idx, &last_use, proc_stats);
-                    col_insert(ctx, &mut next, skipped);
-                }
+                let mut skipped = state;
+                finalize_col_state(&mut skipped, idx, &last_use, proc_stats);
+                col_insert(ctx, &mut next, skipped);
             }
         }
         let count: usize = next.values().map(Vec::len).sum();
@@ -1571,6 +1570,7 @@ fn run_decks(
     for (step, info) in steps.iter().enumerate() {
         let mut next = BTreeMap::new();
         for ((slots_used, prop_used, cost_used, _), bucket) in total {
+            ctx.check_stop()?;
             let sl = slots - slots_used;
             let pl = prop_cap - prop_used;
             let cl = ctx.input.limits.cost - cost_used;
@@ -1624,7 +1624,13 @@ fn run_decks(
     ))
 }
 
+#[cfg(test)]
 pub(super) fn plan(input: Input) -> Result<Plan> {
+    plan_until(input, &AtomicBool::new(false))
+}
+
+/// The best set, or an error as soon as `stop` is set.
+pub(super) fn plan_until(input: Input, stop: &AtomicBool) -> Result<Plan> {
     let model = input.model;
     let mut relevant_set = BTreeSet::new();
     let primary = input.mode.primary_fallback;
@@ -1863,6 +1869,7 @@ pub(super) fn plan(input: Input) -> Result<Plan> {
         weights,
         thresholds,
         safe,
+        stop,
     };
 
     let (decks, collections) = if !input.manage_cards {

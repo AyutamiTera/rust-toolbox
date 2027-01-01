@@ -89,7 +89,7 @@ pub(super) fn number(value: &Value) -> f64 {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Stats {
     pub values: Values,
     pub generic_crit: f64,
@@ -148,15 +148,17 @@ pub(super) struct Skill {
     pub weight: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Model {
     pub stats: Stats,
     pub magical: bool,
     pub healer: Option<HealerShred>,
+    /// Share of hits that are critical.
+    pub crit_rate: f64,
     physical_factor: f64,
     magical_factor: f64,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct HealerShred {
     pub magical_defense: f64,
 }
@@ -239,11 +241,19 @@ impl Model {
             stats,
             magical,
             healer: None,
+            crit_rate: 1.,
             physical_factor: physical / weight,
             magical_factor: magic / weight,
         })
     }
 
+    /// Average of normal hits, which count as 1, and critical hits.
+    fn average(&self, crit: f64) -> f64 {
+        1. - self.crit_rate + self.crit_rate * crit.max(0.)
+    }
+
+    /// `g`, `pc` and `mc` are averages over normal and critical hits, so a crit power bonus
+    /// counts `crit_rate` times.
     fn core_parts(&self) -> ModelCore {
         let s = |stat: Stat| self.stats.values[stat as usize];
         let (piercing, reduction) = if self.magical {
@@ -259,9 +269,9 @@ impl Model {
             s(PhysicalAttack) * self.physical_factor,
             s(MagicalAttack) * self.magical_factor,
         );
-        let (pc, mc) = (s(PhysicalCrit).max(0.), s(MagicalCrit).max(0.));
+        let (pc, mc) = (self.average(s(PhysicalCrit)), self.average(s(MagicalCrit)));
         let attack = pa * pc + ma * mc;
-        let g = self.stats.generic_crit.max(0.);
+        let g = self.average(self.stats.generic_crit);
         let d0 = core_denom(p, r);
         let baseline = g + attack / d0;
         ModelCore {
@@ -288,6 +298,7 @@ impl Model {
             || !max_bonus.iter().all(|v| v.is_finite() && *v >= 0.)
             || !self.physical_factor.is_finite()
             || self.physical_factor < 0.
+            || !(0. ..=1.).contains(&self.crit_rate)
             || !self.magical_factor.is_finite()
             || self.magical_factor < 0.
             || self
@@ -324,10 +335,10 @@ impl Model {
         if (self.magical_factor > 0. && c.mc > 0.) || c.p < 40000. {
             stats.push(MagicalAttack);
         }
-        if c.pa > 0. {
+        if c.pa > 0. && self.crit_rate > 0. {
             stats.push(PhysicalCrit);
         }
-        if c.ma > 0. {
+        if c.ma > 0. && self.crit_rate > 0. {
             stats.push(MagicalCrit);
         }
         if c.p < 40000. && c.attack > 0. {
@@ -349,10 +360,10 @@ impl Model {
         w[Power as usize] = 1. / (100. + s(Power));
         w[HitDamage as usize] = 1.;
         if c.pa > 0. {
-            w[PhysicalCrit as usize] = c.pa / (c.baseline * c.d0);
+            w[PhysicalCrit as usize] = self.crit_rate * c.pa / (c.baseline * c.d0);
         }
         if c.ma > 0. {
-            w[MagicalCrit as usize] = c.ma / (c.baseline * c.d0);
+            w[MagicalCrit as usize] = self.crit_rate * c.ma / (c.baseline * c.d0);
         }
 
         let alpha = self.physical_factor * c.pc;
@@ -460,10 +471,10 @@ impl Model {
             out[MagicalAttack as usize] = thresh(min_pow * beta / c.d0);
         }
         if c.pa > 0. {
-            out[PhysicalCrit as usize] = thresh(min_pow * c.pa / c.d0);
+            out[PhysicalCrit as usize] = thresh(min_pow * self.crit_rate * c.pa / c.d0);
         }
         if c.ma > 0. {
-            out[MagicalCrit as usize] = thresh(min_pow * c.ma / c.d0);
+            out[MagicalCrit as usize] = thresh(min_pow * self.crit_rate * c.ma / c.d0);
         }
         out
     }
@@ -476,13 +487,14 @@ impl Model {
         w[Power as usize] = 1. / (100. + self.stats.values[Power as usize] + b(Power));
         w[HitDamage as usize] = 1. / (1. + b(HitDamage));
 
-        let crit_b = c.pa * (c.pc + b(PhysicalCrit)) + c.ma * (c.mc + b(MagicalCrit));
+        let crit_b = c.pa * (c.pc + self.crit_rate * b(PhysicalCrit))
+            + c.ma * (c.mc + self.crit_rate * b(MagicalCrit));
         let crit_denom = c.g * c.d0 + crit_b;
         if c.pa > 0. {
-            w[PhysicalCrit as usize] = c.pa / crit_denom;
+            w[PhysicalCrit as usize] = self.crit_rate * c.pa / crit_denom;
         }
         if c.ma > 0. {
-            w[MagicalCrit as usize] = c.ma / crit_denom;
+            w[MagicalCrit as usize] = self.crit_rate * c.ma / crit_denom;
         }
 
         let alpha = self.physical_factor * c.pc;
@@ -531,8 +543,8 @@ impl Model {
         }
         let amp = (c.pa + b(PhysicalAttack) * self.physical_factor).max(0.) * c.pc
             + (c.ma + b(MagicalAttack) * self.magical_factor).max(0.) * c.mc;
-        let crit = c.pa * (s(PhysicalCrit) + b(PhysicalCrit)).max(0.)
-            + c.ma * (s(MagicalCrit) + b(MagicalCrit)).max(0.);
+        let crit = c.pa * self.average(s(PhysicalCrit) + b(PhysicalCrit))
+            + c.ma * self.average(s(MagicalCrit) + b(MagicalCrit));
         ((100. + s(Power) + b(Power)) / 100.).max(0.)
             * c.baseline
             * (core(amp, c.p + b(MagicalAttack) * 0.01, c.r) / c.baseline)

@@ -260,11 +260,12 @@ fn find<'a, K: Clone + 'a>(entries: impl Iterator<Item = &'a Entry<K>>, text: &s
 }
 
 /// The blanks a message can have: as saved, as shown, and what a sample says there.
-pub const BLANKS: [(&str, &str, &str); 10] = [
+pub const BLANKS: [(&str, &str, &str); 11] = [
     ("abnormality_name", "buff", ""),
     ("skill_name", "skill", ""),
     ("player_name", "player", "Player"),
-    ("time_left", "time left", "10"),
+    ("time_left", "time left", "00:00:10"),
+    ("seconds_left", "seconds left", "10"),
     ("stack", "stacks", "1"),
     ("boss_hp", "boss HP %", "50"),
     ("next_hp", "boss HP % minus 10", "40"),
@@ -294,7 +295,7 @@ pub fn blanks_for(rule: &Rule) -> Vec<&'static str> {
                 blanks.push("player");
             }
             if rule.trigger.is_timed() {
-                blanks.push("time left");
+                blanks.extend(["seconds left", "time left"]);
             }
             blanks.push("stacks");
             if matches!(rule.target, Target::Boss | Target::MyBoss) {

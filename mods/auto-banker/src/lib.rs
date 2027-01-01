@@ -23,6 +23,60 @@ use toolbox_plugin::{
 
 const ID: &str = "auto-banker";
 
+const HELP: &str = "Type /8 ab to bank your items, /8 ab bl [item] to never bank an item, /8 ab unbl [item] to bank it again, or /8 ab list to see your blacklist.";
+const NO_ITEM: &str = "Which item? Hold Shift and left-click it to add its link, or type its number.";
+
+/// The items in one word of a command, with their names where there is a link. Links right after
+/// each other can be one word.
+fn read_items(word: &str) -> Vec<(u32, Option<String>)> {
+    let number = |digits: &str| {
+        let digits = digits.bytes().all(|digit| digit.is_ascii_digit()).then_some(digits)?;
+        digits.parse().ok().filter(|id| *id != 0)
+    };
+    if let Some(id) = number(word) {
+        return vec![(id, None)];
+    }
+    let mut items = Vec::new();
+    let mut rest = word;
+    while let Some((_, after)) = rest.split_once('#') {
+        rest = after;
+        let Some((id, link)) = after.split_once('@').and_then(|(id, link)| Some((number(id)?, link))) else {
+            continue;
+        };
+        let text = link.split_once('>').map_or("", |(_, text)| text);
+        let end = text.find("</").unwrap_or(text.len());
+        items.push((id, Some(plain_text(&text[..end])).filter(|name| !name.is_empty())));
+        rest = &text[end..];
+    }
+    items
+}
+/// The name in a link: without tags, and without the < and > the game puts around it.
+fn plain_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut tag = false;
+    for letter in html.chars() {
+        match letter {
+            '<' => tag = true,
+            '>' if tag => tag = false,
+            _ if !tag => text.push(letter),
+            _ => {}
+        }
+    }
+    for (code, letter) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"), ("&amp;", "&")] {
+        text = text.replace(code, letter);
+    }
+    let name = text.trim();
+    name.strip_prefix('<').and_then(|name| name.strip_suffix('>')).unwrap_or(name).trim().to_owned()
+}
+/// An item for a chat line, safe to show whatever its name has in it.
+fn show_item(id: u32, name: Option<&str>) -> String {
+    let Some(name) = name.filter(|name| !name.is_empty()) else {
+        return format!("Item {id}");
+    };
+    let name: String = name.chars().filter(|letter| !letter.is_control()).take(80).collect();
+    format!("{} ({id})", name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"))
+}
+
 struct Banker {
     runtime: Runtime,
     owner: Owner,
@@ -139,15 +193,21 @@ fn install(
     let prefix = services.label(ID, "Auto Banker");
     let scope = engine.clone();
     let (answer, name) = (chat.clone(), prefix.clone());
-    runtime.register_command(owner, &["ab"], move |_, dispatch, _| {
-        let text = if scope.bank_now(dispatch)? {
-            "Putting your items in the bank."
-        } else {
-            "Open your bank first, then type /8 ab again."
+    runtime.register_command(owner, &["ab"], move |_, dispatch, args| {
+        let lines = match args.first().map(|arg| arg.to_lowercase()).as_deref() {
+            None if scope.bank_now(dispatch)? => vec!["Putting your items in the bank.".into()],
+            None => vec!["Open your bank first, then type /8 ab again.".into()],
+            Some("bl") => scope.edit_blacklist(true, &args[1..])?,
+            Some("unbl") => scope.edit_blacklist(false, &args[1..])?,
+            Some("list") => scope.list_blacklist(),
+            _ => vec![HELP.into()],
         };
-        answer.message(dispatch, Some(&name), text)?;
+        for line in lines {
+            answer.message(dispatch, Some(&name), &line)?;
+        }
         Ok(Value::Null)
     })?;
+    let scope = engine.clone();
     runtime.register_command(owner, &["banker"], move |_, dispatch, args| {
         let message = match args.first().map(|arg| arg.to_lowercase()).as_deref() {
             None => format!(
@@ -167,52 +227,15 @@ fn install(
                 format!("bank delay set to {} ms", toolbox_plugin::js_number::display(delay))
             }
             Some("bl") => {
-                let action = args.get(1).map(String::as_str).unwrap_or("");
-                let Some(id) = args.get(2).filter(|id| !id.is_empty()) else {
-                    chat.message(
-                        dispatch,
-                        Some(&prefix),
-                        "undefined invalid command usage consult readme for an example",
-                    )?;
-                    return Ok(Value::Null);
+                let lines = match args.get(1).map(|arg| arg.to_lowercase()).as_deref() {
+                    Some("add") => scope.edit_blacklist(true, &args[2..])?,
+                    Some("remove") => scope.edit_blacklist(false, &args[2..])?,
+                    _ => vec![HELP.into()],
                 };
-                let matched =
-                    id.char_indices()
-                        .filter(|(_, c)| *c == '#')
-                        .find_map(|(start, _)| {
-                            let digits = &id[start + 1..];
-                            let end = digits
-                                .find(|character: char| !character.is_ascii_digit())
-                                .unwrap_or(digits.len());
-                            digits[end..].starts_with('@').then_some(&digits[..end])
-                        });
-                if let Some(digits) = matched {
-                    let key =
-                        toolbox_plugin::js_number::display(toolbox_plugin::js_number::parse_int(digits, Some(10)));
-                    if action == "add" {
-                        settings.mutate(false, |data| {
-                            data["blacklist"][&key] = json!(true);
-                            Ok(())
-                        })?;
-                        format!("added item {key} to blacklist")
-                    } else if action == "remove" {
-                        if !toolbox_plugin::settings::truthy(&settings.data()["blacklist"][&key]) {
-                            return Ok(Value::Null);
-                        }
-                        settings.mutate(false, |data| {
-                            data["blacklist"]
-                                .as_object_mut()
-                                .context("Invalid banker blacklist")?
-                                .remove(&key);
-                            Ok(())
-                        })?;
-                        format!("removed item {key} from blacklist")
-                    } else {
-                        return Ok(Value::Null);
-                    }
-                } else {
-                    format!("{id} is not a valid item id, consult readme for an example")
+                for line in lines {
+                    chat.message(dispatch, Some(&prefix), &line)?;
                 }
+                return Ok(Value::Null);
             }
             _ => return Ok(Value::Null),
         };
@@ -262,6 +285,70 @@ impl Banker {
             self.run.fetch_add(1, Ordering::AcqRel);
             self.banking.store(false, Ordering::Release);
         }
+    }
+    fn blacklisted(&self, id: u64) -> bool {
+        toolbox_plugin::settings::truthy(&self.settings.data_shared()["blacklist"][id.to_string()])
+    }
+    /// Adds items to the blacklist or takes them off. Gives the answers for the chat.
+    fn edit_blacklist(&self, add: bool, words: &[String]) -> Result<Vec<String>> {
+        let found: Vec<_> = words.iter().map(|word| read_items(word)).collect();
+        let skipped = found.iter().any(Vec::is_empty);
+        let mut lines = Vec::new();
+        for (id, name) in found.into_iter().flatten() {
+            let key = id.to_string();
+            let was = self.blacklisted(id.into());
+            let saved = self.settings.data_shared()["blacklist"][&key].as_str().map(str::to_owned);
+            let item = show_item(id, name.as_deref().or(saved.as_deref()));
+            // An item that is already there still gets its name if it had none.
+            if add && (!was || (saved.is_none() && name.is_some())) {
+                self.settings.mutate(true, |data| {
+                    if !data["blacklist"].is_object() {
+                        data["blacklist"] = json!({});
+                    }
+                    data["blacklist"][&key] = name.map_or(json!(true), Value::String);
+                    Ok(())
+                })?;
+            } else if !add && was {
+                self.settings.mutate(true, |data| {
+                    if let Some(blacklist) = data["blacklist"].as_object_mut() {
+                        blacklist.remove(&key);
+                    }
+                    Ok(())
+                })?;
+            }
+            lines.push(match (add, was) {
+                (true, false) => format!("{item} will not be banked anymore."),
+                (true, true) => format!("{item} is already on your blacklist."),
+                (false, true) => format!("{item} can be banked again."),
+                (false, false) => format!("{item} is not on your blacklist."),
+            });
+        }
+        if lines.is_empty() {
+            lines.push(NO_ITEM.into());
+        } else if skipped {
+            lines.push("I skipped the words that are not an item link or number.".into());
+        }
+        Ok(lines)
+    }
+    fn list_blacklist(&self) -> Vec<String> {
+        let data = self.settings.data_shared();
+        let mut items: Vec<(u32, &Value)> = data["blacklist"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, value)| toolbox_plugin::settings::truthy(value))
+            .filter_map(|(id, value)| Some((id.parse().ok()?, value)))
+            .collect();
+        if items.is_empty() {
+            return vec!["Your blacklist is empty.".into()];
+        }
+        items.sort_by_key(|(id, _)| *id);
+        let mut lines = vec![format!("Items that are never banked: {}", items.len())];
+        for part in items.chunks(5) {
+            let part: Vec<_> = part.iter().map(|(id, value)| show_item(*id, value.as_str())).collect();
+            lines.push(part.join(", "));
+        }
+        lines
     }
     fn stopped(&self, run: u64) -> bool {
         self.run.load(Ordering::Acquire) != run
@@ -332,7 +419,7 @@ impl Banker {
             let Some(inventory) = self.model.inventory.find(Container::BagOrPockets, &[id])? else {
                 continue;
             };
-            if toolbox_plugin::settings::truthy(&self.settings.data()["blacklist"][id.to_string()]) {
+            if self.blacklisted(id) {
                 continue;
             }
             let amount = inventory.lock().unwrap().fields["amount"]
@@ -353,7 +440,10 @@ impl Banker {
                 None,
                 move |_, dispatch, _| {
                     if let Some(engine) = engine.upgrade().filter(|engine| !engine.stopped(run)) {
-                        engine.put(dispatch, &job, &inventory)?;
+                        // It may have been blacklisted during the wait.
+                        if !engine.blacklisted(id) {
+                            engine.put(dispatch, &job, &inventory)?;
+                        }
                         engine.advance(dispatch, job.clone())?;
                     }
                     Ok(())

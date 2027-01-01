@@ -29,7 +29,7 @@ pub(super) struct Card {
     pub activation: Id,
     pub passives: Vec<Id>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Limits {
     pub slots: usize,
     pub duplicates: usize,
@@ -50,13 +50,15 @@ pub(super) struct Passive {
     pub species: Id,
     pub size: String,
     pub probability: f64,
+    /// Milliseconds until a temporary bonus can start again, when the client tells.
+    pub cooldown: Option<f64>,
 }
 pub(super) struct Buff {
     pub kind: Id,
     pub duration: f64,
     pub effects: Vec<(Id, f64)>,
 }
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Npc {
     pub species: Id,
     pub size: String,
@@ -73,6 +75,7 @@ pub(super) enum Query {
     Species,
     Skills(Id),
     Npcs(Id),
+    Dungeon(Id),
     BossTemplates(Id, Vec<Id>),
 }
 const NPC_FIELDS: &[&str] = &[
@@ -146,6 +149,8 @@ impl Query {
                     "targetSpeciesId",
                     "mobSize",
                     "prob",
+                    "passivityCoolTime",
+                    "name",
                 ],
             ),
             Self::Buffs(ids) => (
@@ -193,6 +198,12 @@ impl Query {
                 false,
                 NPC_FIELDS,
             ),
+            Self::Dungeon(continent) => (
+                "/ContinentData/Continent@id=?",
+                json!([continent]),
+                true,
+                &["id", "channelType"],
+            ),
             Self::BossTemplates(zone, ids) => (
                 "/NpcData@huntingZoneId=?/Template@id=?",
                 json!([zone, ids]),
@@ -236,6 +247,35 @@ fn string(value: &Value, fallback: &str) -> String {
 fn valid_unsigned(value: &Value) -> Option<Id> {
     let n = number(value);
     (n >= 0. && n <= Id::MAX as f64 && n.fract() == 0.).then_some(n as Id)
+}
+
+/// Some clients give the cooldown only in the passive's internal name, as "쿨타임 30초".
+fn cooldown(a: &Value) -> Option<f64> {
+    let given = number(&a["passivityCoolTime"]);
+    if given.is_finite() && given >= 0. {
+        return Some(given);
+    }
+    a["name"].as_str()?.split("쿨타임").skip(1).find_map(|rest| {
+        let (seconds, unit) = rest.trim_start().split_at_checked(
+            rest.trim_start().find(|c: char| !c.is_ascii_digit())?,
+        )?;
+        let seconds: f64 = seconds.parse().ok()?;
+        unit.trim_start().starts_with('초').then_some(seconds * 1000.)
+    })
+}
+
+/// The zones of a continent, if it is a dungeon.
+pub(super) fn dungeon_zones(value: &Value, continent: Id) -> BTreeSet<Id> {
+    rows(value)
+        .filter(|node| {
+            id(&node["attributes"]["id"]) == continent
+                && string(&node["attributes"]["channelType"], "") == "dungeon"
+        })
+        .flat_map(children)
+        .filter(|n| n["name"] == "HuntingZone")
+        .map(|n| id(&n["attributes"]["id"]))
+        .filter(|&zone| zone > 0)
+        .collect()
 }
 
 impl Catalog {
@@ -326,6 +366,7 @@ impl Catalog {
                         species: id(&a["targetSpeciesId"]),
                         size: string(&a["mobSize"], "all"),
                         probability: a.get("prob").filter(|v| !v.is_null()).map_or(1., number),
+                        cooldown: cooldown(a),
                     };
                     if matches!(passive.stat, 189 | 206) && passive.probability > 0. {
                         self.ignored_procs.insert(passive.amount as Id);
@@ -360,7 +401,10 @@ impl Catalog {
                         self.species.insert(id(&a["id"]), name.into());
                     }
                 }
-                Query::Skills(_) | Query::Npcs(_) | Query::BossTemplates(..) => {}
+                Query::Skills(_)
+                | Query::Npcs(_)
+                | Query::Dungeon(_)
+                | Query::BossTemplates(..) => {}
             }
         }
         Ok(())

@@ -2,8 +2,12 @@
 mod catalog;
 mod config;
 mod damage;
+mod dreadspire;
 mod lookup;
 mod planner;
+mod plans;
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -14,6 +18,7 @@ use self::{
     damage::{Model, Stats},
     lookup::Lookup,
     planner::{Effects, Owned, Plan, Selected},
+    plans::{Plans, Request},
 };
 use crate::{format_mresist, parse_mresist, CollectionOption, COLLECTIONS_CACHE, ID};
 use toolbox_plugin::{
@@ -31,12 +36,16 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc, Mutex,
     },
 };
 
 const NAME: &str = "Auto Boss Cards";
+/// Stands for a boss that was announced but is not there yet. No real creature has this ID.
+const EXPECTED: u64 = u64::MAX;
+/// How often to look for bosses without a ready plan.
+const PREPARE_MS: u64 = 1000;
 
 fn known_collection_name(id: Id) -> Option<&'static str> {
     match id {
@@ -300,6 +309,21 @@ fn deck_known(catalog: &Catalog, owned: &Owned, equipped: &Selected) -> bool {
     })
 }
 
+struct Expected {
+    until: u64,
+    /// The player changed cards since. Leave them alone for this boss.
+    cancelled: bool,
+}
+/// The one plan being made in the background.
+struct Job {
+    /// The selection that waits for it. None when it is only made ahead.
+    revision: Option<u64>,
+    catalog: Arc<Catalog>,
+    request: Arc<Request>,
+    stop: Arc<AtomicBool>,
+    result: mpsc::Receiver<Result<Plan>>,
+}
+
 struct Actor {
     me: Character,
     me_id: Arc<AtomicU64>,
@@ -308,6 +332,9 @@ struct Actor {
     mobs: IndexMap<u64, Mob>,
     gone: VecDeque<u64>,
     target: Option<u64>,
+    /// Its mob is in `mobs` as `EXPECTED`.
+    expected: Option<Expected>,
+    continent: Id,
     root: PathBuf,
     settings: Arc<Settings>,
     cfg: Config,
@@ -316,7 +343,11 @@ struct Actor {
     wake: toolbox_plugin::transport::WakeSlot,
     revision: u64,
     plan: Option<Plan>,
-    computing: Option<(u64, mpsc::Receiver<Result<Plan>>)>,
+    computing: Option<Job>,
+    plans: Plans,
+    /// Bosses of this dungeon already looked at in this round.
+    prepared: usize,
+    next_prepare: u64,
     apply: bool,
     blocked: bool,
     pending: Option<(Operation, u64)>,
@@ -334,11 +365,17 @@ impl Actor {
         self.plan = None;
         self.apply = false;
     }
+    fn manual_change(&mut self) {
+        self.cancel_selection();
+        if let Some(expected) = &mut self.expected {
+            expected.cancelled = true;
+        }
+    }
     fn select(&mut self, allow: bool) {
         self.cancel_selection();
         self.blocked = false;
         self.apply = allow && self.target.is_some() && self.me.alive && !self.me.reviving;
-        self.due = (self.clock)().saturating_add(config::OPERATION_DELAY_MS);
+        self.due = (self.clock)().saturating_add(config::SETTLE_MS);
     }
     fn changing_zone(&mut self) {
         if self.pending.take().is_some() {
@@ -350,6 +387,10 @@ impl Actor {
         self.mobs.clear();
         self.gone.clear();
         self.target = None;
+        self.expected = None;
+        self.stop_job();
+        self.prepared = 0;
+        self.next_prepare = 0;
         self.last_snapshot = None;
         self.select(false);
     }
@@ -360,6 +401,7 @@ impl Actor {
         }
         if !alive {
             self.me.reviving = true;
+            self.forget_expected();
             self.cancel_selection();
             if self.pending.take().is_some() {
                 self.cards.cards_ready = false;
@@ -398,13 +440,79 @@ impl Actor {
         let next = self
             .mobs
             .iter()
-            .filter(|(_, mob)| self.can_target(mob))
+            .filter(|&(&id, mob)| id != EXPECTED && self.can_target(mob))
             .min_by(|(_, a), (_, b)| self.distance(a).total_cmp(&self.distance(b)))
-            .map(|(&id, _)| id);
-        if next != self.target {
-            self.target = next;
-            self.select(allow);
+            .map(|(&id, _)| id)
+            .or_else(|| {
+                let expected = self.mobs.get(&EXPECTED)?;
+                self.can_target(expected).then_some(EXPECTED)
+            });
+        if next == self.target {
+            return;
         }
+        let mut allow = allow;
+        if let (Some(id), Some(expected)) = (next, &self.expected) {
+            if id == EXPECTED {
+                allow &= !expected.cancelled;
+            } else {
+                // The announced boss is here. What was started for it goes on.
+                let handled = !self.blocked
+                    && (self.target == Some(EXPECTED) || expected.cancelled)
+                    && self.kind(id) == self.kind(EXPECTED);
+                self.forget_expected();
+                if handled {
+                    self.target = next;
+                    return;
+                }
+            }
+        }
+        self.target = next;
+        self.select(allow);
+    }
+    fn kind(&self, id: u64) -> Option<&Npc> {
+        let mob = self.mobs.get(&id)?;
+        self.lookup.zones.get(&mob.zone)?.get(&mob.template)
+    }
+    fn forget_expected(&mut self) {
+        self.expected = None;
+        self.mobs.shift_remove(&EXPECTED);
+        if self.target == Some(EXPECTED) {
+            self.target = None;
+        }
+    }
+    /// The boss announced by the creature in this packet, if that is a Phantom.
+    fn announced(&self, e: &Value) -> Option<Id> {
+        (self.continent == dreadspire::CONTINENT && id(&e["huntingZoneId"]) == dreadspire::ZONE)
+            .then(|| dreadspire::boss_of_phantom(id(&e["templateId"])))?
+    }
+    /// A Phantom announced this boss. Get ready unless another one is being fought.
+    fn expect_boss(&mut self, template: Id) {
+        if self.continent != dreadspire::CONTINENT
+            || !self.me.alive
+            || self.target.is_some_and(|id| id != EXPECTED)
+            || self.mobs.get(&EXPECTED).is_some_and(|mob| mob.template == template)
+        {
+            return;
+        }
+        if self.expected.is_some() {
+            self.forget_expected();
+            self.cancel_selection();
+        }
+        self.mobs.insert(
+            EXPECTED,
+            Mob {
+                zone: dreadspire::ZONE,
+                template,
+                loc: None,
+                hostile: true,
+                gauge: true,
+            },
+        );
+        self.expected = Some(Expected {
+            until: (self.clock)().saturating_add(dreadspire::WAIT_MS),
+            cancelled: false,
+        });
+        self.choose_target(true);
     }
     fn remove_mob(&mut self, id: u64) {
         if id == 0 {
@@ -472,7 +580,17 @@ impl Actor {
     }
     fn observe(&mut self, d: &mut Dispatch, name: &str, e: &Value) -> Result<()> {
         let game = game_id(&e["gameId"]);
+        let mut confirmed = false;
         match name {
+            "S_LOAD_TOPO" => {
+                self.changing_zone();
+                self.continent = id(&e["zone"]);
+            }
+            "S_DUNGEON_EVENT_MESSAGE" => {
+                if let Some(boss) = e["message"].as_str().and_then(dreadspire::boss_of_message) {
+                    self.expect_boss(boss);
+                }
+            }
             "S_LOGIN" => {
                 self.changing_zone();
                 self.me_id.store(game, Ordering::Release);
@@ -528,6 +646,14 @@ impl Actor {
                 }
             }
             "S_SPAWN_NPC" if e["status"] == 4 => self.remove_mob(game),
+            // A Phantom is never a target itself.
+            "S_SPAWN_NPC" | "S_BOSS_GAGE_INFO" | "S_BOSS_GAGE_STACK_INFO"
+                if self.announced(e).is_some() =>
+            {
+                if let Some(boss) = self.announced(e).filter(|_| name == "S_SPAWN_NPC") {
+                    self.expect_boss(boss);
+                }
+            }
             "S_SPAWN_NPC" if game != 0 => {
                 self.gone.retain(|&id| id != game);
                 let prior = self.mobs.get(&game);
@@ -608,7 +734,7 @@ impl Actor {
             "C_MOUNT_CARD"
             | "C_UNMOUNT_CARD"
             | "C_ACTIVATE_CARD_COMBINE_LIST"
-            | "C_DEACTIVATE_CARD_COMBINE_LIST" => self.cancel_selection(),
+            | "C_DEACTIVATE_CARD_COMBINE_LIST" => self.manual_change(),
             "S_CARD_DATA" if game != 0 && game == self.me.id => {
                 self.cards.owned = catalog::rows(&e["cards"])
                     .map(|c| (id(&c["cardId"]), id(&c["cardCount"])))
@@ -627,7 +753,7 @@ impl Actor {
                 self.cards.level = id(&e["collectionLevel"]);
                 self.cards.cards_ready = true;
                 self.capture_stat_sources();
-                self.confirm_snapshot(true);
+                confirmed = self.snapshot_confirms(true);
             }
             "S_REGISTER_CARD" => {
                 self.cards.owned.insert(id(&e["cardId"]), id(&e["count"]));
@@ -636,7 +762,7 @@ impl Actor {
             "S_CHANGE_CARD_PRESET" => {
                 let preset = id(&e["preset"]);
                 if self.cards.cards_ready && preset != self.cards.preset {
-                    self.cancel_selection();
+                    self.manual_change();
                 }
                 self.cards.preset = preset;
             }
@@ -660,7 +786,7 @@ impl Actor {
                     .collect();
                 self.cards.combines_ready = true;
                 self.capture_stat_sources();
-                self.confirm_snapshot(false);
+                confirmed = self.snapshot_confirms(false);
             }
             "S_ACTIVATE_CARD_COMBINE_LIST" => {
                 self.cards.active.insert(id(&e["id"]));
@@ -670,21 +796,16 @@ impl Actor {
             }
             _ => {}
         }
-        if self.pending.is_some_and(|(op, _)| op.matches(name, &e)) {
-            self.complete();
+        if confirmed || self.pending.is_some_and(|(op, _)| op.matches(name, e)) {
+            self.pending = None;
+            self.send_next(d)?;
         }
         Ok(())
     }
-    fn confirm_snapshot(&mut self, is_cards: bool) {
-        if self.pending.is_some_and(|(op, _)| {
+    fn snapshot_confirms(&self, is_cards: bool) -> bool {
+        self.pending.is_some_and(|(op, _)| {
             matches!(op, Operation::Equip { .. }) == is_cards && op.present(&self.cards)
-        }) {
-            self.complete();
-        }
-    }
-    fn complete(&mut self) {
-        self.pending = None;
-        self.due = (self.clock)().saturating_add(config::OPERATION_DELAY_MS);
+        })
     }
     fn next_operation(&self, plan: &Plan) -> Option<Operation> {
         if let Some(wanted_cards) = plan.cards.as_ref() {
@@ -743,75 +864,151 @@ impl Actor {
                 .filter(|(typ, _)| stat.types().contains(typ))
                 .map(|(_, amount)| amount)
                 .sum::<f64>();
-            model.stats.values[stat as usize] -= fixed.additive[stat as usize] + from_buffs;
+            let value = &mut model.stats.values[stat as usize];
+            *value -= fixed.additive[stat as usize] + from_buffs;
+            // Subtracting leaves tiny rounding rests. Without them equal stats stay equal.
+            *value = (*value * 1e6).round() / 1e6;
+        }
+        // These do not change damage.
+        for stat in [damage::Stat::PhysicalDefense, damage::Stat::MagicalDefense] {
+            model.stats.values[stat as usize] = 0.;
         }
         model.healer = self.healer_shred();
+        model.crit_rate = mode.crit_rate;
         Some(model)
     }
-    fn start_plan(&mut self) -> Result<()> {
-        let Some(catalog) = self.lookup.catalog.clone() else {
-            return Ok(());
-        };
-        let Some((mob, npc)) = self
-            .target
-            .and_then(|id| self.mobs.get(&id))
-            .and_then(|mob| Some((mob, self.lookup.zones.get(&mob.zone)?.get(&mob.template)?)))
-        else {
-            return Ok(());
-        };
-        if !self.can_target(mob) {
-            return Ok(());
-        }
+    /// What a plan for this kind of boss would be made from, once everything is known.
+    fn request(&self, npc: &Npc) -> Option<(Arc<Catalog>, Request)> {
+        let catalog = self.lookup.catalog.clone()?;
         let job = (self.me.template % 100).saturating_sub(1) as usize;
-        let Some(mode) = self.cfg.mode(job) else {
-            return Ok(());
-        };
+        let mode = self.cfg.mode(job)?;
         if !self.cards.cards_ready || !self.cards.combines_ready {
+            return None;
+        }
+        let limits = *catalog.levels.get(&self.cards.level)?;
+        let equipped = self.cards.presets.get(&self.cards.preset)?.clone();
+        let model = self.damage_model(&catalog, &mode, npc)?;
+        let owned = self.cards.owned.clone();
+        let manage_cards = self.cfg.change_deck && deck_known(&catalog, &owned, &equipped);
+        let request = Request {
+            npc: npc.clone(),
+            model,
+            mode,
+            limits,
+            manage_cards,
+            equipped,
+            active: self.cards.active.clone(),
+            owned,
+        };
+        Some((catalog, request))
+    }
+    fn target_request(&self) -> Option<(Arc<Catalog>, Request)> {
+        let id = self.target?;
+        self.can_target(self.mobs.get(&id)?)
+            .then(|| self.request(self.kind(id)?))?
+    }
+    /// Uses a plan that is already there, or has one made.
+    fn start_plan(&mut self, d: &mut Dispatch) -> Result<()> {
+        if self.computing.as_ref().is_some_and(|job| job.revision == Some(self.revision)) {
             return Ok(());
         }
-        let Some(limits) = catalog.levels.get(&self.cards.level).copied() else {
+        let Some((catalog, request)) = self.target_request() else {
             return Ok(());
         };
-        let Some(equipped) = self.cards.presets.get(&self.cards.preset) else {
-            return Ok(());
-        };
-        let Some(model) = self.damage_model(&catalog, &mode, npc) else {
-            return Ok(());
-        };
-        let (owned, equipped, active, npc) = (
-            self.cards.owned.clone(),
-            equipped.clone(),
-            self.cards.active.clone(),
-            npc.clone(),
-        );
-        let manage_cards =
-            self.cfg.change_deck && deck_known(&catalog, &owned, &equipped);
-        let (send, recv) = mpsc::sync_channel(1);
+        if let Some(plan) = self.plans.get(&catalog, &request).cloned() {
+            return self.use_plan(d, plan);
+        }
+        match &self.computing {
+            None => self.compute(catalog, request, Some(self.revision))?,
+            // Already made ahead right now. Wait for it.
+            Some(job) if *job.request == request => {}
+            Some(_) => self.stop_job(),
+        }
+        Ok(())
+    }
+    /// Lets the running calculation end early. Its thread is gone once the result is read.
+    fn stop_job(&self) {
+        if let Some(job) = &self.computing {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+    fn compute(
+        &mut self,
+        catalog: Arc<Catalog>,
+        request: Request,
+        revision: Option<u64>,
+    ) -> Result<()> {
+        let request = Arc::new(request);
+        let (send, result) = mpsc::sync_channel(1);
         let wake = self.wake.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (data, input, stopped) = (catalog.clone(), request.clone(), stop.clone());
         std::thread::Builder::new()
             .name("auto-boss-cards".into())
             .spawn(move || {
-                let result = planner::plan(planner::Input {
-                    catalog: &catalog,
-                    owned: &owned,
-                    equipped: &equipped,
-                    active: &active,
-                    limits,
-                    mode: &mode,
-                    npc: &npc,
-                    species: true,
-                    manage_cards,
-                    manage: true,
-                    model: Some(&model),
-                });
-                if send.send(result).is_ok() {
+                if send.send(input.plan(&data, &stopped)).is_ok() {
                     let callback = wake.lock().unwrap().clone();
                     if let Some(callback) = callback {
                         callback();
                     }
                 }
             })?;
-        self.computing = Some((self.revision, recv));
+        self.computing = Some(Job {
+            revision,
+            catalog,
+            request,
+            stop,
+            result,
+        });
+        Ok(())
+    }
+    /// Makes the next missing plan for the bosses of this dungeon, while there is nothing else to do.
+    fn prepare(&mut self, now: u64) -> Result<()> {
+        if !self.cfg.enabled
+            || self.apply
+            || self.blocked
+            || self.me.loading
+            || !self.me.alive
+            || self.me.combat
+            || self.pending.is_some()
+            || self.computing.is_some()
+            || now < self.next_prepare
+            || self.lookup.dungeon.continent != self.continent
+        {
+            return Ok(());
+        }
+        loop {
+            let dungeon = &self.lookup.dungeon;
+            let Some((catalog, request)) = dungeon
+                .bosses
+                .iter()
+                .chain(&dungeon.others)
+                .take(plans::KINDS)
+                .nth(self.prepared)
+                .and_then(|npc| self.request(npc))
+            else {
+                break;
+            };
+            self.prepared += 1;
+            if self.plans.get(&catalog, &request).is_none() {
+                return self.compute(catalog, request, None);
+            }
+        }
+        self.prepared = 0;
+        self.next_prepare = now.saturating_add(PREPARE_MS);
+        Ok(())
+    }
+    fn use_plan(&mut self, d: &mut Dispatch, plan: Plan) -> Result<()> {
+        if self.apply {
+            let message = self.plan_message(&plan);
+            let tail = if self.me.combat {
+                " | changes after combat"
+            } else {
+                ""
+            };
+            self.say(d, &format!("{message}{tail}"))?;
+        }
+        self.plan = Some(plan);
         Ok(())
     }
     fn plan_message(&self, plan: &Plan) -> String {
@@ -842,7 +1039,7 @@ impl Actor {
             plan.primary.name(),
             plan.primary_gain,
             plan.damage_gain.map_or_else(String::new, |gain| format!(
-                " | estimated crit damage {:+.2}%",
+                " | estimated damage {:+.2}%",
                 gain * 100.
             )),
             if plan.overlaps {
@@ -981,7 +1178,8 @@ impl Actor {
             .find(|mob| (mob.hostile || mob.gauge) && !self.lookup.zones.contains_key(&mob.zone))
             .map(|mob| mob.zone);
         let had_catalog = self.lookup.catalog.is_some();
-        match self.lookup.poll(template, zone) {
+        let continent = (self.cfg.enabled && !self.me.loading).then_some(self.continent);
+        match self.lookup.poll(template, zone, continent) {
             Ok(true) => {
                 if !had_catalog {
                     if let Some(catalog) = &self.lookup.catalog {
@@ -998,39 +1196,41 @@ impl Actor {
             Ok(false) => {}
             Err(error) => self.say(d, &format!("Could not load card data. {error:#}"))?,
         }
-        if let Some((revision, receiver)) = &self.computing {
-            let result = match receiver.try_recv() {
+        if let Some(job) = &self.computing {
+            let result = match job.result.try_recv() {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     Some(Err(anyhow::anyhow!("Loadout planner stopped")))
                 }
             };
-            if let Some(result) = result {
-                let revision = *revision;
-                self.computing.take();
-                if revision == self.revision {
-                    match result {
-                        Ok(plan) => {
-                            let message = self.plan_message(&plan);
-                            if self.apply {
-                                let tail = if self.me.combat {
-                                    " | changes after combat"
-                                } else {
-                                    ""
-                                };
-                                self.say(d, &format!("{message}{tail}"))?;
-                            }
-                            self.plan = Some(plan);
-                        }
-                        Err(error) => {
-                            self.blocked = true;
-                            self.say(d, &format!("Selection paused. {error:#}"))?;
+            if let Some((job, result)) = result.and_then(|r| Some((self.computing.take()?, r))) {
+                let wanted = job.revision == Some(self.revision);
+                match result {
+                    Ok(plan) => {
+                        self.plans.keep(job.catalog, job.request, plan.clone());
+                        if wanted {
+                            self.use_plan(d, plan)?;
                         }
                     }
+                    Err(error) if wanted => {
+                        self.blocked = true;
+                        self.say(d, &format!("Selection paused. {error:#}"))?;
+                    }
+                    Err(_) if job.stop.load(Ordering::Relaxed) => self.prepared = 0,
+                    // Trying the same again right away would fail the same way.
+                    Err(_) => self.next_prepare = now.saturating_add(60 * PREPARE_MS),
                 }
             }
         }
+        if self.expected.as_ref().is_some_and(|expected| now >= expected.until) {
+            let waiting = self.target == Some(EXPECTED);
+            self.forget_expected();
+            if waiting {
+                self.cancel_selection();
+            }
+        }
+        self.prepare(now)?;
         if let Some((op, deadline)) = self.pending {
             if now >= deadline {
                 self.pending = None;
@@ -1046,13 +1246,25 @@ impl Actor {
             }
             return Ok(());
         }
-        if self.me.loading || !self.me.alive || self.blocked || now < self.due {
+        self.send_next(d)
+    }
+    /// Sends the next change, one at a time. Also called as soon as the last one is confirmed.
+    fn send_next(&mut self, d: &mut Dispatch) -> Result<()> {
+        let now = (self.clock)();
+        if self.pending.is_some()
+            || self.me.loading
+            || !self.me.alive
+            || self.blocked
+            || !self.apply
+            || !self.cfg.enabled
+            || now < self.due
+        {
             return Ok(());
         }
-        if self.plan.is_none() && self.computing.is_none() && self.apply && self.cfg.enabled {
-            self.start_plan()?;
+        if self.plan.is_none() {
+            self.start_plan(d)?;
         }
-        if !self.apply || !self.cfg.enabled || self.me.combat {
+        if self.me.combat {
             return Ok(());
         }
         let Some(plan) = self.plan.as_ref() else {
@@ -1101,6 +1313,8 @@ pub(crate) fn install(
         mobs: IndexMap::new(),
         gone: VecDeque::new(),
         target: None,
+        expected: None,
+        continent: 0,
         root: root.to_path_buf(),
         settings,
         cfg,
@@ -1110,6 +1324,9 @@ pub(crate) fn install(
         revision: 0,
         plan: None,
         computing: None,
+        plans: Plans::default(),
+        prepared: 0,
+        next_prepare: 0,
         apply: false,
         blocked: false,
         pending: None,
@@ -1129,6 +1346,8 @@ pub(crate) fn install(
     };
     for name in [
         "S_LOGIN",
+        "S_LOAD_TOPO",
+        "S_DUNGEON_EVENT_MESSAGE",
         "S_SPAWN_ME",
         "S_SKILL_LIST",
         "S_USER_STATUS",
@@ -1301,14 +1520,14 @@ pub(crate) fn install(
             },
         )?;
     }
-    for name in ["S_LOAD_TOPO", "S_RETURN_TO_LOBBY", "C_CHANGE_CARD_PRESET"] {
+    for name in ["S_RETURN_TO_LOBBY", "C_CHANGE_CARD_PRESET"] {
         let actor = state.clone();
         runtime.hook_event(owner, dispatch, name, hooks.clone(), move |_, _| {
             let mut actor = actor.lock().unwrap();
             match name {
-                "S_LOAD_TOPO" => actor.changing_zone(),
                 "S_RETURN_TO_LOBBY" => {
                     actor.changing_zone();
+                    actor.continent = 0;
                     actor.me_id.store(0, Ordering::Release);
                     actor.me = Character {
                         loading: true,
@@ -1316,7 +1535,7 @@ pub(crate) fn install(
                     };
                     actor.cards = Collection::default();
                 }
-                _ => actor.cancel_selection(),
+                _ => actor.manual_change(),
             }
             None
         })?;
@@ -1330,6 +1549,7 @@ pub(crate) fn install(
             Some("mresist") => actor.handle_mresist(d, &args[1..])?,
             Some("refresh") => {
                 actor.lookup.retry();
+                actor.plans.clear();
                 actor.select(true);
                 actor.cards.cards_ready = false;
                 actor.cards.combines_ready = false;

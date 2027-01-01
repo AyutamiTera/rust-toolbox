@@ -581,6 +581,48 @@ pub fn is_point_on_monitor(x: i32, y: i32) -> bool {
         false
     }
 }
+/// Whether the mouse is over this part of the window.
+pub fn is_cursor_over(window: &gpui::Window, part: gpui::Bounds<gpui::Pixels>) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::{
+            Foundation::POINT, Graphics::Gdi::ScreenToClient, UI::WindowsAndMessaging::GetCursorPos,
+        };
+        let Some(Handle(hwnd)) = toolbox_tcc_gui::native::handle(window) else { return false };
+        let mut cursor = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut cursor) == 0 || ScreenToClient(hwnd as _, &mut cursor) == 0 {
+            return false;
+        }
+        let scale = window.scale_factor();
+        part.contains(&gpui::point(gpui::px(cursor.x as f32 / scale), gpui::px(cursor.y as f32 / scale)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, part);
+        false
+    }
+}
+/// Lets a click-through window take clicks for a moment, or lets them through again. Does
+/// nothing to other windows.
+pub fn take_clicks(window: &gpui::Window, take: bool) {
+    #[cfg(windows)]
+    if let Some(Handle(hwnd)) = toolbox_tcc_gui::native::handle(window) {
+        unsafe { take_clicks_hwnd(hwnd as _, take) };
+    }
+    #[cfg(not(windows))]
+    let _ = (window, take);
+}
+#[cfg(windows)]
+unsafe fn take_clicks_hwnd(hwnd: windows_sys::Win32::Foundation::HWND, take: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    // Only click-through windows are layered.
+    if style & WS_EX_LAYERED as isize == 0 {
+        return;
+    }
+    let through = WS_EX_TRANSPARENT as isize;
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if take { style & !through } else { style | through });
+}
 pub fn is_cursor_inside(window: &gpui::Window) -> bool {
     #[cfg(windows)]
     unsafe {
@@ -869,6 +911,19 @@ mod frame_tests {
         assert_ne!(click_style & WS_EX_TRANSPARENT as isize, 0);
         assert_ne!(click_style & WS_EX_LAYERED as isize, 0);
         assert_eq!(unsafe { GetWindow(meter.0, GW_OWNER) }, owner);
+
+        // Over the cog it takes clicks, and after that they go through again.
+        let through = |window: &Guard| unsafe { GetWindowLongPtrW(window.0, GWL_EXSTYLE) } & WS_EX_TRANSPARENT as isize != 0;
+        unsafe { super::take_clicks_hwnd(meter.0, true) };
+        assert!(!through(&meter));
+        unsafe { super::take_clicks_hwnd(meter.0, false) };
+        assert!(through(&meter));
+        unsafe { super::take_clicks_hwnd(boss.0, false) };
+        assert!(!through(&boss), "Nothing else becomes click-through");
+        unsafe { super::take_clicks_hwnd(meter.0, true) };
+        unsafe { super::apply_overlay_hwnd(meter.0, false, true) }.unwrap();
+        unsafe { super::take_clicks_hwnd(meter.0, false) };
+        assert!(!through(&meter), "Turned off while the mouse is over the cog");
 
         // Non-capturable overlays (e.g. Boss HP) remain WS_EX_TOOLWINDOW with no hidden owner.
         unsafe { super::apply_overlay_hwnd(boss.0, false, false) }.unwrap();

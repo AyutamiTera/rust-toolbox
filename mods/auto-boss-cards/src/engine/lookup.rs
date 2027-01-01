@@ -15,6 +15,21 @@ use std::{
     sync::Arc,
 };
 
+/// A dungeon holds a few zones. More would push the current one out of `Lookup::zones`.
+const DUNGEON_ZONES: usize = 6;
+
+/// The kinds of boss the current dungeon has, for planning ahead.
+#[derive(Default)]
+pub(super) struct Dungeon {
+    pub continent: Id,
+    asked: bool,
+    zones: BTreeSet<Id>,
+    waiting: VecDeque<Id>,
+    /// Zones are read one by one, real bosses go before other big monsters.
+    pub bosses: Vec<Npc>,
+    pub others: Vec<Npc>,
+}
+
 pub(super) struct Lookup {
     broker: Arc<Broker>,
     client: u64,
@@ -26,6 +41,7 @@ pub(super) struct Lookup {
     pub catalog: Option<Arc<Catalog>>,
     pub skills: BTreeMap<Id, Vec<Skill>>,
     pub zones: IndexMap<Id, BTreeMap<Id, Npc>>,
+    pub dungeon: Dungeon,
     boss_gauges: BTreeSet<(Id, Id)>,
     zone_rows: Vec<serde_json::Value>,
     failed: bool,
@@ -44,10 +60,17 @@ impl Lookup {
             catalog: None,
             skills: BTreeMap::new(),
             zones: IndexMap::new(),
+            dungeon: Dungeon::default(),
             boss_gauges: BTreeSet::new(),
             zone_rows: Vec::new(),
             failed: false,
         })
+    }
+    /// As after reading everything about cards.
+    #[cfg(test)]
+    pub fn finish_with(&mut self, catalog: Catalog) {
+        self.startup.clear();
+        self.catalog = Some(Arc::new(catalog));
     }
     pub fn retry(&mut self) {
         if self.failed {
@@ -71,9 +94,20 @@ impl Lookup {
         }
     }
 
-    pub fn poll(&mut self, template: Option<Id>, missing_zone: Option<Id>) -> Result<bool> {
+    pub fn poll(
+        &mut self,
+        template: Option<Id>,
+        missing_zone: Option<Id>,
+        continent: Option<Id>,
+    ) -> Result<bool> {
         if self.failed {
             return Ok(false);
+        }
+        if let Some(continent) = continent.filter(|&c| c != self.dungeon.continent) {
+            self.dungeon = Dungeon {
+                continent,
+                ..Dungeon::default()
+            };
         }
         let outcome = self.advance(template, missing_zone);
         if outcome.is_err() {
@@ -142,6 +176,16 @@ impl Lookup {
                     );
                     changed = true;
                 }
+                Query::Dungeon(continent) => {
+                    if continent == self.dungeon.continent {
+                        self.dungeon.zones = result
+                            .map_or_else(|_| BTreeSet::new(), |data| catalog::dungeon_zones(&data, continent))
+                            .into_iter()
+                            .take(DUNGEON_ZONES)
+                            .collect();
+                        self.dungeon.waiting = self.dungeon.zones.iter().copied().collect();
+                    }
+                }
                 _ => {
                     match result {
                         Ok(data) => self.building.load(&query, &data)?,
@@ -206,7 +250,8 @@ impl Lookup {
                 missing_zone
                     .filter(|z| !self.zones.contains_key(z))
                     .map(Query::Npcs)
-            });
+            })
+            .or_else(|| self.dungeon_query());
         if let Some(query) = next {
             let ticket = self
                 .broker
@@ -215,13 +260,48 @@ impl Lookup {
         }
         Ok(changed)
     }
+    /// What is still unknown about the current dungeon. Each thing is asked for once.
+    fn dungeon_query(&mut self) -> Option<Query> {
+        if self.catalog.is_none() || self.dungeon.continent == 0 {
+            return None;
+        }
+        if !std::mem::replace(&mut self.dungeon.asked, true) {
+            return Some(Query::Dungeon(self.dungeon.continent));
+        }
+        while let Some(zone) = self.dungeon.waiting.pop_front() {
+            if !self.zones.contains_key(&zone) {
+                return Some(Query::Npcs(zone));
+            }
+            self.add_kinds(zone);
+        }
+        None
+    }
+    fn add_kinds(&mut self, zone: Id) {
+        let (Some(catalog), Some(npcs)) = (&self.catalog, self.zones.get(&zone)) else {
+            return;
+        };
+        for (&template, npc) in npcs {
+            let kinds = if catalog.bosses.contains(&(zone, template)) {
+                &mut self.dungeon.bosses
+            } else {
+                &mut self.dungeon.others
+            };
+            if !kinds.contains(npc) {
+                kinds.push(npc.clone());
+            }
+        }
+    }
     fn queue_optional(&mut self) {
         self.startup.extend([Query::Bosses, Query::Species]);
     }
     fn store_zone(&mut self, zone: Id, npcs: BTreeMap<Id, Npc>) {
         if self.zones.len() >= 8 && !self.zones.contains_key(&zone) {
-            self.zones.shift_remove_index(0);
+            let oldest = self.zones.keys().position(|zone| !self.dungeon.zones.contains(zone));
+            self.zones.shift_remove_index(oldest.unwrap_or(0));
         }
         self.zones.insert(zone, npcs);
+        if self.dungeon.zones.contains(&zone) {
+            self.add_kinds(zone);
+        }
     }
 }

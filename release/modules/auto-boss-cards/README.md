@@ -1,11 +1,28 @@
 # Auto Boss Cards
 
-Changes to the right card preset for the boss you are about to fight.
+Picks the best card bonuses for the boss you are about to fight.
 
 ## How to use it
 
-1. Make your card presets in the game.
-2. Type `/8 bcards` to open the settings, and choose what to use for each boss.
+1. Type `/8 bcards` to open the settings.
+2. Enter the magic resistance of your healer. Not sure? Leave it.
+3. Leave both card bonuses on Automatic, or pick one yourself. Your pick stays for every boss.
+
+The cards in your deck stay as they are, unless you turn on **Also change my deck**.
+
+## How it chooses
+
+- It compares whole sets of bonuses and takes the one with the most damage. A bonus for one boss type is only used when it really gives more.
+- It counts normal hits and critical hits, with the usual critical hit rate of your class.
+- A bonus that is only up some of the time counts for the time it is up.
+- Healers get the most magic defense first.
+
+## When it changes
+
+- In a dungeon it works out the bosses ahead of time, so the change starts soon after a boss appears.
+- In Exalted Dreadspire it gets ready for the next boss as soon as that boss is announced.
+- It never changes anything in combat. It waits until the fight is over.
+- If you change cards yourself, it leaves them alone until the next boss.
 
 ## Commands
 

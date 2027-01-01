@@ -417,6 +417,7 @@ impl MeterSettings {
                         0.01,
                         enabled,
                     ),
+                    Number("advanced.popup_notification.scale", "Notification size", 0.5, 3., 0.1, enabled),
                     Action("popup-shape", "Picture shape", enabled),
                     Action("events", "Edit alerts", enabled),
                     Action("test-alert", "Test alert", enabled),
@@ -603,7 +604,7 @@ impl MeterSettings {
                 .trim_end_matches('0')
                 .trim_end_matches('.')
                 .to_owned();
-            if path == "scale" {
+            if path.ends_with("scale") {
                 format!("{plain}×")
             } else {
                 plain

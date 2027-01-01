@@ -17,8 +17,14 @@ pub const JOB_PRIORITIES: [Stat; 13] = [
     Stat::PhysicalCrit,
 ];
 
+/// Usual share of critical hits of each class in dungeons, in the same order.
+pub const CRIT_RATES: [f64; JOB_PRIORITIES.len()] = [
+    0.95, 0.85, 0.93, 0.92, 0.86, 0.92, 0.79, 0.68, 0.77, 0.89, 0.93, 0.9, 0.92,
+];
+
 pub const DETECTION_RANGE: u64 = 100;
-pub const OPERATION_DELAY_MS: u64 = 120;
+/// Several bosses can appear together. Wait this long to settle on the nearest.
+pub const SETTLE_MS: u64 = 120;
 pub const ACK_TIMEOUT_MS: u64 = 5000;
 
 #[derive(Clone, PartialEq)]
@@ -32,12 +38,14 @@ pub(super) struct Config {
     pub secondary_collection_effect: Option<Id>,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Mode {
     pub fixed_collection_effect: Option<Id>,
     pub secondary_collection_effect: Option<Id>,
     pub magical: bool,
     pub healer_support: bool,
     pub primary_fallback: Stat,
+    pub crit_rate: f64,
 }
 
 impl Config {
@@ -78,6 +86,7 @@ impl Config {
             } else {
                 Stat::Power
             },
+            crit_rate: CRIT_RATES[job],
         })
     }
 }

@@ -508,7 +508,8 @@ impl Popup {
                             .await;
                         if view
                             .update_in(cx, |popup, window, cx| {
-                                let counted = popup.count_down(Instant::now());
+                                let now = Instant::now();
+                                let counted = popup.count_down(now);
                                 let scale = popup_scale(&popup.preferences);
                                 let placed = popup.geometry.tick(
                                     window,
@@ -532,6 +533,7 @@ impl Popup {
                                 let shown = popup.items.len();
                                 popup.items.retain(|(_, n, started)| {
                                     started.elapsed() < Duration::from_millis(n.duration.max(1000))
+                                        && !n.has_run_out(now)
                                 });
                                 if popup.items.is_empty() {
                                     popup.flush_geometry();
@@ -1060,7 +1062,7 @@ mod tests {
         toolbox_native::profile::init_demo(&root).unwrap();
         let controller = Arc::new(Mutex::new(Controller::open(&root).unwrap()));
         let app = gpui::TestAppContext::single();
-        let batch = vec![timed(2, 3_600_900), test_alert(), timed(3, 3_600_900)];
+        let batch = vec![timed(2, 3_599_900), test_alert(), timed(3, 3_599_900)];
         let popup = app.update(|cx| {
             Popup::open_visible(controller, 0, &Preferences::default(), batch, false, cx).unwrap().entity(cx).unwrap()
         });
@@ -1070,7 +1072,7 @@ mod tests {
         let before = app.read(|cx| popup.read(cx).items[0].2);
         let ids = || app.read(|cx| popup.read(cx).items.iter().map(|(id, ..)| *id).collect::<Vec<_>>());
         let order = ids();
-        let next = timed(2, 1_800_900);
+        let next = timed(2, 1_799_900);
         app.update(|cx| popup.update(cx, |popup, _| popup.push_batch(vec![next, test_alert()])));
         assert_eq!(lines(), ["Buff 00:30:00", "Test alert", "Buff 01:00:00"]);
         assert_eq!(ids(), order);
@@ -1087,7 +1089,7 @@ mod tests {
         assert_eq!(lines()[3..], ["Whisper: Player", "Whisper: Player"]);
         // So are those with a time that is not on the screen.
         let hidden = |target| {
-            let mut alert = timed(target, 3_600_900);
+            let mut alert = timed(target, 3_599_900);
             let countdown = alert.countdown.as_mut().unwrap();
             countdown.body = std::mem::replace(&mut countdown.title, "Food".into());
             alert.count_down(Instant::now());
@@ -1116,16 +1118,19 @@ mod tests {
                 popup.items[2].1.countdown.as_mut().unwrap().ends = ends;
             }));
         };
-        sooner(60_950);
+        sooner(59_950);
         assert_eq!(ticks(1), 1);
         assert_eq!(lines()[..3], ["Buff 00:01:00", "Test alert", "Buff 00:01:00"]);
         assert_eq!(ticks(3), 0);
-        sooner(59_950);
+        sooner(58_950);
         assert_eq!(ticks(1), 1);
         assert_eq!(lines()[0], "Buff 00:00:59");
+        // It is gone once the time is over, and the others stay.
+        let others = lines()[3..].to_vec();
         sooner(0);
-        assert_eq!(ticks(1), 1);
-        assert_eq!(lines()[0], "Buff 0");
+        ticks(1);
+        assert_eq!(lines()[0], "Test alert");
+        assert_eq!(lines()[1..], others);
         assert_eq!(ticks(5), 0);
         drop(popup);
         drop(app);

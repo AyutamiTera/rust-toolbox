@@ -48,6 +48,9 @@ pub struct MeterWindow {
     measure_scale_bits: u32,
     layout_cache: Option<RenderLayoutCache>,
     image_cache: gpui::Entity<gpui::RetainAllImageCache>,
+    /// Where the cog of a click-through meter is, the only part that takes clicks.
+    cog: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
+    on_cog: bool,
 }
 struct MeterHandle(gpui::WindowHandle<MeterWindow>);
 impl gpui::Global for MeterHandle {}
@@ -297,6 +300,14 @@ impl MeterWindow {
                                     view.geometry_dirty = true;
                                 }
                                 if placed.changed {
+                                    cx.notify();
+                                }
+                                let on_cog = visible
+                                    && view.preferences.click_through
+                                    && view.cog.get().is_some_and(|cog| crate::meter_window::is_cursor_over(window, cog));
+                                if on_cog != view.on_cog {
+                                    view.on_cog = on_cog;
+                                    crate::meter_window::take_clicks(window, on_cog);
                                     cx.notify();
                                 }
                                 if visible && !placed.moving {
@@ -587,6 +598,8 @@ impl MeterWindow {
                         measure_scale_bits: initial_scale_bits,
                         layout_cache: None,
                         image_cache,
+                        cog: Default::default(),
+                        on_cog: false,
                     }
                 })
             },
@@ -912,6 +925,27 @@ impl MeterWindow {
             .child(icon(glyph, glyph_px * s, tint))
             .on_click(cx.listener(move |view, _, window, cx| view.control(action, window, cx)))
     }
+    /// The way back into the settings while every other click goes through the meter.
+    fn cog(&self, s: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let place = self.cog.clone();
+        div()
+            .id("click-through-settings")
+            .debug_selector(|| "click-through-settings".into())
+            .relative()
+            .flex_shrink_0()
+            .size(px(26. * s))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7. * s))
+            .cursor_pointer()
+            // The window only knows about the mouse while it is over the cog.
+            .when(self.on_cog, |element| element.bg(theme::alpha(0xffffff, 0.1)))
+            .child(gpui::canvas(move |bounds, _, _| place.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
+            .child(icon("Svg.Settings", 16. * s, 0xff000000 | theme::MUTED))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|view, _, window, cx| view.control("settings", window, cx)))
+    }
     fn button(
         &self,
         action: &'static str,
@@ -938,6 +972,7 @@ impl Render for MeterWindow {
         let empty =
             active.is_none_or(|view| view.summary.players.is_empty() && view.encounters.is_empty());
         let footer = self.hovered && !p.click_through;
+        self.cog.set(None);
         if s.to_bits() != self.measure_scale_bits || self.measure_cache.len() > 256 {
             self.measure_cache.clear();
             self.measure_cache.shrink_to(64);
@@ -1118,7 +1153,7 @@ impl Render for MeterWindow {
                             ),
                     )
                     .when(p.click_through, |element| {
-                        element.child(icon("Svg.MouseOff", 18. * s, 0xff000000 | theme::FAINT))
+                        element.child(self.cog(s, cx))
                     })
                     .when(!p.click_through, |element| {
                         element.child(
@@ -1326,6 +1361,9 @@ impl Render for MeterWindow {
                         )),
                 );
             }
+            if a.hide_general && p.click_through {
+                header = header.child(self.cog(s, cx));
+            }
             content = content.child(header);
             if self.encounters_open {
                 let id = view.id;
@@ -1376,21 +1414,21 @@ impl Render for MeterWindow {
             if !a.hide_general {
                 let upload_enabled = p.advanced.servers.iter().any(|srv| srv.enabled);
                 let korean = p.language == "ko-KR";
-                // The labels lead; the figures beside them stay plain.
+                // The figures lead; the labels beside them stay plain.
                 let stat_label = |text: &'static str| {
-                    div()
-                        .text_size(px(13.5 * s))
-                        .line_height(px(18. * s))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(theme::INK))
-                        .child(text)
-                };
-                let stat_value = |text: String| {
                     div()
                         .text_size(px(13. * s))
                         .line_height(px(18. * s))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::MUTED))
+                        .child(text)
+                };
+                let stat_value = |text: String| {
+                    div()
+                        .text_size(px(13.5 * s))
+                        .line_height(px(18. * s))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(theme::INK))
                         .child(text)
                 };
                 content = content.child(
@@ -1436,7 +1474,7 @@ impl Render for MeterWindow {
                         )
                         .child(div().flex_1())
                         .when(p.click_through, |row| {
-                            row.child(icon("Svg.MouseOff", 13. * s, 0xff000000 | theme::FAINT))
+                            row.child(self.cog(s, cx))
                         })
                         .child(icon(
                             if upload_enabled {
@@ -1761,6 +1799,56 @@ mod tests {
         assert_eq!(refresh_interval(4), Duration::from_millis(250));
         assert_eq!(refresh_interval(60), Duration::from_millis(16));
         assert_eq!(refresh_interval(120), Duration::from_millis(16));
+    }
+    /// A click-through meter has no other way back into its settings.
+    #[cfg(feature = "ui-verify")]
+    #[test]
+    fn the_cog_of_a_click_through_meter_opens_the_settings() {
+        use super::{Arc, Mutex, Controller, MeterWindow};
+        let root = std::env::temp_dir().join(format!("toolbox-meter-cog-{}", std::process::id()));
+        toolbox_native::profile::init_demo(&root).unwrap();
+        let controller = Arc::new(Mutex::new(Controller::open(&root).unwrap()));
+        let app = gpui::TestAppContext::single();
+        let window = app.update(|cx| MeterWindow::open_visible(controller, false, cx)).unwrap();
+        let mut view = gpui::VisualTestContext::from_window(window.into(), &app);
+        for (fight, hide_general) in [(false, false), (true, false), (true, true)] {
+            let mut show = |click_through: bool| {
+                window.update(&mut view.cx, |meter, _, cx| {
+                    meter.views.clear();
+                    if fight {
+                        meter.render_fixture(cx);
+                    }
+                    let preferences = Arc::make_mut(&mut meter.preferences);
+                    preferences.click_through = click_through;
+                    preferences.appearance.hide_general = hide_general;
+                    cx.notify();
+                }).unwrap();
+                view.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+                let drawn = view.debug_bounds("click-through-settings");
+                let saved = window.update(&mut view.cx, |meter, _, _| meter.cog.get()).unwrap();
+                assert_eq!(drawn, saved, "{fight} {hide_general}");
+                saved
+            };
+            assert!(show(false).is_none(), "It has its other buttons then");
+            let cog = show(true).unwrap_or_else(|| panic!("No cog: {fight} {hide_general}"));
+            let size = window.update(&mut view.cx, |meter, _, _| meter.rendered_size).unwrap();
+            assert!(f32::from(cog.right()) <= size.0 && f32::from(cog.bottom()) <= size.1, "{cog:?} {size:?}");
+            view.simulate_resize(gpui::size(gpui::px(size.0), gpui::px(size.1)));
+            let before = app.windows().len();
+            view.simulate_click(cog.center(), gpui::Modifiers::default());
+            view.run_until_parked();
+            let opened = app.windows();
+            assert_eq!(opened.len(), before + 1, "{fight} {hide_general}");
+            for other in opened.into_iter().filter(|other| *other != window.into()) {
+                let _ = app.update(|cx| other.update(cx, |_, window, _| window.remove_window()));
+            }
+            view.run_until_parked();
+        }
+        drop(view);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[cfg(feature = "ui-verify")]
     #[test]
